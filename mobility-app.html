@@ -946,6 +946,7 @@ th.ts-h:hover{ color:var(--accent); }
     <div class="topnav-right">
       <button class="btn small active" id="vpTabTenders">My Tenders</button><button class="btn small" id="vpTabBills">My Bills <span class="nav-badge" id="vpBillsBadge" style="display:none;"></span></button>
       <span>Signed in as <b id="vpWhoAmI">—</b></span>
+      <button class="btn small" id="vpBackBtn" style="display:none;">← Back to TrackIt</button>
       <button class="btn small" id="vpSignOutBtn">Sign out</button>
     </div>
   </div>
@@ -1415,7 +1416,7 @@ th.ts-h:hover{ color:var(--accent); }
           <button class="btn small" data-vb-tab="contracts" style="display:none;">Contracts &amp; set-up</button>
           <button class="btn small" data-vb-tab="mis" style="display:none;">MIS</button>
         </div>
-        <div class="pm-toolbar-right"><button class="btn small" id="vbRefreshBtn">↻ Refresh</button></div>
+        <div class="pm-toolbar-right"><button class="btn small primary" id="vbAsBidderBtn" style="display:none;">📤 Submit my bills (as bidder)</button> <button class="btn small" id="vbRefreshBtn">↻ Refresh</button></div>
       </div>
       <div id="vbStaffBody"></div>
     </div>
@@ -3751,7 +3752,8 @@ function vbMonth(iso){ return iso ? new Date(String(iso).slice(0, 10) + 'T00:00:
 function vbToday(){ return new Date().toISOString().slice(0, 10); }
 function vbContract(id){ return vbContracts.find(c=> c.id === id) || null; }
 function vbBill(id){ return vbBills.find(b=> b.id === id) || null; }
-function vbIsVendor(){ return !!(myProfile && myProfile.is_vendor); }
+let vbActAsVendor = false;       // a JBM staff user working on the bills of a contract he / she is the bidder of (Vendor Bills > Submit my bills)
+function vbIsVendor(){ return !!(myProfile && (myProfile.is_vendor || vbActAsVendor)); }
 
 // what the signed-in user is on a contract (the server re-checks everything)
 function vbRolesOf(c){
@@ -3878,6 +3880,8 @@ async function vbFetchBill(id){
   return { bill:b.data, contract:c, lines:l.data, messages:m.data, events:e.data, files:f.data, payments:p.data, docChecks:dk && !dk.error ? dk.data : [] };
 }
 async function vbOpenBill(id){
+  const b0 = vbBill(id), c0 = b0 && vbContract(b0.contract_id);
+  if(!vbIsVendor() && c0 && myProfile && c0.vendor_user === myProfile.id && !vbRolesOf(c0).some(r=> r !== 'vendor' && r !== 'admin')) await vbEnterBidderMode();     // the bill is his / her own: open it as the bidder
   try{
     vbCur = await vbFetchBill(id);
     if(vbIsVendor()) await vbLoadMasters();
@@ -4539,6 +4543,7 @@ function vbRenderStaff(){
   document.querySelectorAll('[data-vb-tab]').forEach(b=> b.classList.toggle('active', b.dataset.vbTab === vbTab));
   document.querySelector('[data-vb-tab="contracts"]').style.display = (myProfile && myProfile.is_admin) ? '' : 'none';
   document.querySelector('[data-vb-tab="mis"]').style.display = (myProfile && myProfile.is_admin) ? '' : 'none';
+  const asBid = document.getElementById('vbAsBidderBtn'); if(asBid) asBid.style.display = (myProfile && vbContracts.some(c=> c.vendor_user === myProfile.id)) ? '' : 'none';
   if(vbTab === 'contracts' && myProfile && myProfile.is_admin){ vbRenderContracts(box); return; }
   if(vbTab === 'mis' && myProfile && myProfile.is_admin){ vbRenderMis(box); return; }
 
@@ -4976,6 +4981,8 @@ function vbVendorProfiles(){
   return (profiles || []).filter(p=> p.is_vendor).slice().sort((a, b)=> String(a.company_name || a.display_name || '').localeCompare(String(b.company_name || b.display_name || '')));
 }
 function vbVendorLabel(p){ return (p.company_name || p.display_name || 'Bidder') + (p.email ? ' — ' + p.email : ''); }
+// JBM staff (@jbmgroup.com) can be bidders too; they submit their bills from Vendor Bills > "Submit my bills (as bidder)"
+function vbStaffBidders(){ return (profiles || []).filter(p=> !p.is_vendor && /@jbmgroup\.com$/i.test(String(p.email || '').trim())).slice().sort((a, b)=> String(a.display_name || '').localeCompare(String(b.display_name || ''))); }
 function vbModelRowHtml(m){
   return '<tr class="vbl-mrow"><td><input type="text" class="vbl-m-model" placeholder="e.g. 12m AC" value="' + pmEsc(m.model || '') + '" style="width:160px;"></td>'
     + '<td style="text-align:right;">' + vbNumInputHtml('vbl-m-buses', '', m.buses, 80) + '</td>'
@@ -5017,9 +5024,10 @@ async function vbOpenLegacy(c){
     + '<div class="row2"><div class="field"><label>' + lab('Bidder (vendor) name') + '</label><input type="text" id="vbl-name" value="' + pmEsc(c ? c.vendor_name : '') + '"></div>'
     + '<div class="field"><label>' + lab('Depot') + '</label>' + masterSelectHtml('depot', 'vbl-loc', c ? c.depot_name || '' : '') + '</div></div>'
     + '<div class="row2"><div class="field"><label>' + lab('Agreement / work-order ref.', 'optional') + '</label><input type="text" id="vbl-ref" value="' + pmEsc(c ? c.contract_ref || '' : '') + '"></div>'
-    + '<div class="field"><label>' + lab('Bidder e-mail', 'optional, helps to find his login') + '</label><input type="text" id="vbl-email" value="' + pmEsc(c ? c.vendor_email || '' : '') + '"></div></div>'
-    + '<div class="field"><label>' + lab('Bidder login', 'the registered account that will submit these bills') + '</label><select id="vbl-user"><option value="">— not registered yet / link later —</option>'
-    + vend.map(p=> '<option value="' + p.id + '"' + (c && c.vendor_user === p.id ? ' selected' : '') + '>' + pmEsc(vbVendorLabel(p)) + '</option>').join('') + '</select>'
+    + '<div class="field"><label>' + lab('Bidder e-mail', 'optional; a @jbmgroup.com id finds the staff login') + '</label><input type="text" id="vbl-email" value="' + pmEsc(c ? c.vendor_email || '' : '') + '"></div></div>'
+    + '<div class="field"><label>' + lab('Bidder login', 'a registered bidder account, or a JBM staff id (@jbmgroup.com), that will submit these bills') + '</label><select id="vbl-user"><option value="">— not registered yet / link later —</option>'
+    + '<optgroup label="Bidder accounts">' + vend.map(p=> '<option value="' + p.id + '"' + (c && c.vendor_user === p.id ? ' selected' : '') + '>' + pmEsc(vbVendorLabel(p)) + '</option>').join('') + '</optgroup>'
+    + '<optgroup label="JBM staff (@jbmgroup.com)">' + vbStaffBidders().map(p=> '<option value="' + p.id + '"' + (c && c.vendor_user === p.id ? ' selected' : '') + '>' + pmEsc((p.display_name || 'Staff') + (p.email ? ' — ' + p.email : '')) + '</option>').join('') + '</optgroup></select>'
     + '</div>'
     + vbExpenseHeadHtml(c)
     + '<div class="row2"><div class="field"><label>Billing basis</label><select id="vbl-mode"' + (c ? ' disabled' : '') + '><option value="per_km"' + (mode === 'per_km' ? ' selected' : '') + '>Per KM</option><option value="management"' + (mode === 'management' ? ' selected' : '') + '>Management fee</option></select></div>'
@@ -5080,13 +5088,15 @@ async function vbSaveLegacy(){
       vbAddFleetDrivers(template, fleet);
     }
     const user = val('vbl-user') || null;
+    const viaLink = !!(user && profileById[user] && !profileById[user].is_vendor);          // a staff login: linked right after the contract is created
     let newId = x.contractId;
     const common = { p_credit_days:Math.round(vbVal(val('vbc-credit'))), p_tds_rate:vbVal(val('vbc-tds')), p_verifier:val('vbc-verifier') || null, p_approver:val('vbc-approver') || null, p_payer:val('vbc-payer') || null };
     if(!x.contractId){
-      const res = await db.rpc('vb_create_legacy_contract', Object.assign({ p_vendor_name:val('vbl-name'), p_location:val('vbl-loc'), p_vendor_user:user, p_vendor_email:val('vbl-email') || null, p_ref:val('vbl-ref') || null,
+      const res = await db.rpc('vb_create_legacy_contract', Object.assign({ p_vendor_name:val('vbl-name'), p_location:val('vbl-loc'), p_vendor_user:viaLink ? null : user, p_vendor_email:val('vbl-email') || null, p_ref:val('vbl-ref') || null,
         p_start:val('vbc-start'), p_end:val('vbc-end') || null, p_mode:mode, p_template:mode === 'management' ? template : [], p_km_rule:kmRule, p_docs:vbCollectDocs() }, common));
       if(res.error) throw res.error;
       newId = res.data;
+      if(viaLink){ const rl = await db.rpc('vb_link_vendor', { p_contract_id:newId, p_vendor:user }); if(rl.error) throw new Error(/neither a bidder/i.test(rl.error.message || '') ? 'Run supabase-vendor-bills-staff-bidder.sql in the Supabase SQL Editor first, then link the staff login with Edit. The contract itself was added.' : rl.error.message); }
     } else {
       if((x.vendorUser || null) !== user){ const r1 = await db.rpc('vb_link_vendor', { p_contract_id:x.contractId, p_vendor:user }); if(r1.error) throw r1.error; }
       const r2 = await db.rpc('vb_update_legacy_details', { p_contract_id:x.contractId, p_vendor_name:val('vbl-name'), p_location:val('vbl-loc'), p_vendor_email:val('vbl-email') || null, p_ref:val('vbl-ref') || null, p_start:val('vbc-start') });
@@ -5144,6 +5154,8 @@ function vbChainFieldsHtml(c){
 function vbChainCheck(val){
   const v = id=> val('vbc-' + id) || '', pay = v('payer');
   if(pay && [v('verifier'), v('verifier2'), v('verifier3'), v('approver'), v('approver2')].indexOf(pay) >= 0) throw new Error('The payer must be a different person from the verifiers and the approvers.');
+  const bidder = val('vbl-user') || '';
+  if(bidder && ['verifier', 'verifier2', 'verifier3', 'approver', 'approver2', 'grn', 'booker', 'sappay', 'payer'].some(k=> v(k) === bidder)) throw new Error('The bidder login cannot also be a verifier, approver, GRN, accounts, SAP payment or payer on the same contract.');
 }
 async function vbSaveChain(contractId, val){
   const c0 = vbContract(contractId);
@@ -5822,8 +5834,8 @@ function vpRenderBills(){
   const box = document.getElementById('vpBillsBody');
   if(!box) return;
   if(!vbAvailable){ box.innerHTML = '<div class="empty-state">Billing is not available yet.</div>'; return; }
-  if(!vbContracts.length){ box.innerHTML = '<div class="empty-state">You can bill here once a contract is set up for a tender awarded to you. We will set it up shortly after the award.</div>'; return; }
-  const cards = vbContracts.map(c=> {
+  if(!vpContracts().length){ box.innerHTML = '<div class="empty-state">You can bill here once a contract is set up for a tender awarded to you. We will set it up shortly after the award.</div>'; return; }
+  const cards = vpContracts().map(c=> {
     const mine = vbBills.filter(b=> b.contract_id === c.id);
     const unpaid = mine.filter(b=> b.status === 'approved' && b.pay_status !== 'paid').reduce((n, b)=> n + Number(b.net_payable) - Number(b.paid_amount), 0);
     return '<div class="hm-pcard" style="cursor:default;"><div style="display:flex; justify-content:space-between; gap:8px;"><b>' + pmEsc(c.depot_name || '') + '</b><span class="pm-chip ok">' + (c.billing_mode === 'per_km' ? 'Per KM' : 'Management fee') + '</span></div>'
@@ -5831,7 +5843,7 @@ function vpRenderBills(){
       + (unpaid ? '<div class="hm-meta">Approved and awaiting payment: <b>' + vbRs(unpaid) + '</b></div>' : '')
       + '<div style="margin-top:8px;">' + (c.status === 'active' ? '<button type="button" class="btn primary small" data-vb-new="' + c.id + '">+ New bill</button>' : '<span class="pm-sub">Contract closed</span>') + '</div></div>';
   }).join('');
-  const bills = vbBills.slice().sort((a, b)=> String(b.period_month).localeCompare(String(a.period_month)) || b.id - a.id);
+  const bills = vpBills().slice().sort((a, b)=> String(b.period_month).localeCompare(String(a.period_month)) || b.id - a.id);
   const rows = bills.map(b=> {
     const c = vbContract(b.contract_id) || {};
     const act = vbNeedsMe(b) ? (b.status === 'query' ? '<span class="pm-chip bad">Reply to query</span>' : '<span class="pm-chip warn">Complete &amp; submit</span>') : '';
@@ -5842,7 +5854,7 @@ function vpRenderBills(){
   box.innerHTML = '<div class="hm-proj" style="margin-bottom:14px;">' + cards + '</div>'
     + (rows ? '<div class="table-wrap"><table><thead><tr><th>Bill</th><th>Depot</th><th>Month</th><th>Invoice</th><th style="text-align:right;">Amount</th><th>Status</th><th></th></tr></thead><tbody>' + rows + '</tbody></table></div>'
       : '<div class="empty-state">No bills yet. Click <b>+ New bill</b> on a contract above to start the first one.</div>');
-  const todo = vbBills.filter(vbNeedsMe).length;
+  const todo = vpBills().filter(vbNeedsMe).length;
   const badge = document.getElementById('vpBillsBadge');
   if(badge){ badge.style.display = todo ? 'inline-flex' : 'none'; badge.textContent = todo; }
 }
@@ -5862,6 +5874,29 @@ function vpShowSection(which){
 }
 
 // ---------- events ----------
+// a staff user who is the bidder of a contract works on his / her bills in the vendor screen, then goes back
+async function vbEnterBidderMode(){
+  vbActAsVendor = true;
+  document.getElementById('appScreen').style.display = 'none';
+  document.getElementById('vendorPortalScreen').style.display = 'block';
+  document.getElementById('vpWhoAmI').textContent = (myProfile && (myProfile.display_name || myProfile.email)) || '';
+  document.getElementById('vpTabTenders').style.display = 'none';
+  document.getElementById('vpBackBtn').style.display = '';
+  vpShowSection('bills');
+}
+async function vbLeaveBidderMode(){
+  vbCloseBill();
+  vbActAsVendor = false;
+  document.getElementById('vendorPortalScreen').style.display = 'none';
+  document.getElementById('appScreen').style.display = 'block';
+  document.getElementById('vpTabTenders').style.display = '';
+  document.getElementById('vpBackBtn').style.display = 'none';
+  try{ await vbLoad(); }catch(e){ console.warn(e); }
+  if(typeof switchView === 'function') switchView('billsView');
+  vbRenderStaff();
+}
+function vpContracts(){ return vbActAsVendor && myProfile ? vbContracts.filter(c=> c.vendor_user === myProfile.id) : vbContracts; }     // in bidder mode: only the contracts he / she is the bidder of
+function vpBills(){ const ids = new Set(vpContracts().map(c=> c.id)); return vbActAsVendor ? vbBills.filter(b=> ids.has(b.contract_id)) : vbBills; }
 function attachBillsEvents(){
   const overlay = document.getElementById('vbBillOverlay');
   overlay.addEventListener('click', async (e)=> {
@@ -5970,7 +6005,7 @@ function attachBillsEvents(){
     }
     if(e.target.id === 'vbl-email'){      // a registered bidder with this e-mail: offer his login
       const sel = document.getElementById('vbl-user'), em = e.target.value.trim().toLowerCase();
-      const hit = em ? vbVendorProfiles().find(p=> String(p.email || '').toLowerCase() === em) : null;
+      const hit = em ? vbVendorProfiles().concat(vbStaffBidders()).find(p=> String(p.email || '').trim().toLowerCase() === em) : null;
       if(sel && hit && !sel.value) sel.value = hit.id;
     }
   });
@@ -6000,6 +6035,8 @@ function attachBillsEvents(){
   });
   document.getElementById('vpTabTenders').addEventListener('click', ()=> vpShowSection('tenders'));
   document.getElementById('vpTabBills').addEventListener('click', ()=> vpShowSection('bills'));
+  document.getElementById('vbAsBidderBtn').addEventListener('click', ()=> vbEnterBidderMode());
+  document.getElementById('vpBackBtn').addEventListener('click', ()=> vbLeaveBidderMode());
   document.getElementById('vbNewBillCloseBtn').addEventListener('click', ()=> { document.getElementById('vbNewBillOverlay').style.display = 'none'; });
   document.getElementById('vbNewBillCreateBtn').addEventListener('click', vbCreateNewBill);
 }
