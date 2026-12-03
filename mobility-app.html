@@ -485,6 +485,17 @@
   .row4{display:grid; grid-template-columns:1fr 1fr 1fr 1fr; gap:14px;}
   input.field-compact{overflow:hidden; text-overflow:ellipsis; white-space:nowrap;}
   .modal-header{display:flex; align-items:center; justify-content:space-between; margin-bottom:16px;}
+  /* Task Details: wide window, header frozen, two columns (details | closure + status) */
+  #taskDetailOverlay .modal-box{max-width:1280px; width:96vw; max-height:calc(100vh - 40px); display:flex; flex-direction:column; overflow:hidden;}
+  #taskDetailOverlay .modal-overlay, #taskDetailOverlay{padding-top:20px; padding-bottom:20px;}
+  #taskDetailOverlay .modal-header{flex:none; padding-bottom:10px; border-bottom:1px solid var(--border);}
+  #taskDetailOverlay #taskDetailCreated, #taskDetailOverlay .banner{flex:none;}
+  #taskDetailOverlay .modal-body{flex:1; min-height:0; overflow-y:auto; padding-top:4px;}
+  #taskDetailOverlay .td-cols{display:grid; grid-template-columns:minmax(0,1.15fr) minmax(0,1fr); gap:28px; align-items:start;}
+  #taskDetailOverlay .td-cols textarea#td-activity{min-height:90px;}
+  #taskDetailOverlay .td-right .status-thread{max-height:420px;}
+  @media (max-width:900px){ #taskDetailOverlay .td-cols{grid-template-columns:1fr; gap:0;} #taskDetailOverlay .modal-box{width:100%;} }
+
   .status-thread{
     max-height:280px; overflow-y:auto; display:flex; flex-direction:column; gap:10px;
     background:var(--panel-2); border:1px solid var(--border); border-radius:8px; padding:12px;
@@ -1556,11 +1567,13 @@ th.ts-h:hover{ color:var(--accent); }
       <div class="panel-title" style="border:none; margin:0; padding:0;">Task Details <span class="count" id="taskDetailSlLabel"></span></div>
       <div style="display:flex; gap:8px;">
         <button class="btn small" id="taskDetailDeleteBtn" style="display:none; border-color:var(--overdue); color:var(--overdue); background:rgba(226,87,76,0.08);">🗑 Delete task</button>
+        <button class="btn small primary" id="taskDetailSaveBtn">Save Changes</button>
         <button class="btn small" id="taskDetailCloseBtn">✕ Close</button>
       </div>
     </div>
+    <div id="taskDetailCreated" class="pm-sub" style="margin:0 0 10px;"></div>
     <div id="taskDetailBanner" class="banner"></div>
-    <div class="modal-body">
+    <div class="modal-body td-cols"><div class="td-left">
       <div class="field">
         <label>Project <span id="td-project-hint" style="text-transform:none; letter-spacing:0; color:var(--accent);"></span></label>
         <input type="text" id="td-project" list="projectList" disabled>
@@ -1615,6 +1628,7 @@ th.ts-h:hover{ color:var(--accent); }
           <div class="checkbox-list multiselect-dropdown" id="td-contributors" style="display:none;"></div>
         </div>
       </div>
+      <div class="row2">
       <div class="field">
         <label>Tags <span style="text-transform:none; letter-spacing:0; color:var(--accent);">(editable — comma-separated words)</span></label>
         <input type="text" id="td-tags" list="tagList" placeholder="e.g. urgent, rework, escalation">
@@ -1630,8 +1644,9 @@ th.ts-h:hover{ color:var(--accent); }
         </select>
         <div class="hint" id="td-repeat-hint" style="font-size:11px; color:var(--faint); margin-top:5px;"></div>
       </div>
-      <button class="btn primary" id="taskDetailSaveBtn" style="width:100%; justify-content:center; padding:11px; margin-bottom:20px;">Save Changes</button>
+      </div>
 
+      </div><div class="td-right">
       <div class="panel-title" style="font-size:13px;">Completion &amp; closure</div>
       <div id="taskClosureRecord" class="tc-record" style="margin-bottom:20px;"></div>
 
@@ -1643,6 +1658,7 @@ th.ts-h:hover{ color:var(--accent); }
         <textarea id="td-newStatus" placeholder="What's the latest on this? Type @Name to tag someone."></textarea>
       </div>
       <button class="btn primary" id="postStatusBtn" style="width:100%; justify-content:center; padding:11px;">Post Update</button>
+      </div>
     </div>
   </div>
 </div>
@@ -3589,10 +3605,10 @@ let vbCmp = { a:null, b:null, only:true };         // version comparison: indexe
 let vbBrowseKind = 'support';                     // which document slot the file picker was opened from
 // documents the admin can require from the vendor for every bill (set per contract); the first one is fixed
 const VB_DEFAULT_DOCS = [
-  { code:'invoice', label:'Invoice', required:true, hint:'' },
+  { code:'invoice', label:'Invoice', required:true, hint:'', level:2 },
   { code:'pf_challan', label:'PF Challan', required:true, hint:'for the previous month' },
   { code:'esi_challan', label:'ESI Challan', required:true, hint:'for the previous month' },
-  { code:'gst_proof', label:'GST deposit proof', required:true, hint:'' },
+  { code:'gst_proof', label:'GST deposit proof', required:true, hint:'', level:2 },
   { code:'salary_sheet', label:'Salary sheet of the manpower', required:true, hint:'for the previous month' }
 ];
 
@@ -3662,30 +3678,34 @@ const VB_STATUS = {
   submitted:    { label:'Submitted',          cls:'duesoon' },
   under_review: { label:'Under review',       cls:'pending_review' },
   query:        { label:'Query with vendor',  cls:'overdue' },
+  verified1:    { label:'Verified by Verifier 1', cls:'pending_review' },
+  verified2:    { label:'Verified by Verifier 2', cls:'pending_review' },
   verified:     { label:'Verified',           cls:'pending_review' },
   approved1:    { label:'Approved by Approver 1', cls:'pending_review' },
   approved:     { label:'Approved',           cls:'ontrack' },
   rejected:     { label:'Rejected (closed)',  cls:'closed' }          // only a few old bills; new bills are sent back with a query
 };
-const VB_STEPS = ['Submitted', 'Under review', 'Verified', 'Approver 1', 'Approver 2', 'GRN', 'Booked in SAP', 'SAP payment', 'Paid'];      // company view
+const VB_STEPS = ['Submitted', 'Under review', 'Verified', 'Verifier 2', 'Verifier 3', 'Approver 1', 'Approver 2', 'GRN', 'Booked in SAP', 'SAP payment', 'Paid'];      // company view
 const VB_STEPS_V = ['Submitted', 'Under review', 'Verified', 'Approved', 'Paid'];                                                          // the vendor sees fewer steps
 
 // the people on a contract, in the order a bill travels through them (a step nobody is chosen for is skipped)
 const VB_CHAIN = [
-  { n:1, id:'verifier',  role:'verifier',  field:'verifier_id',  label:'Verifier',    hint:'checks the bill and its documents, raises queries' },
-  { n:2, id:'approver',  role:'approver',  field:'approver_id',  label:'Approver 1',  hint:'first approval' },
-  { n:3, id:'approver2', role:'approver2', field:'approver2_id', label:'Approver 2',  hint:'second approval' },
-  { n:4, id:'grn',       role:'grn',       field:'grn_user_id',  label:'GRN',         hint:'enters the GRN no. and forwards the bill' },
-  { n:5, id:'booker',    role:'accounts',  field:'booker_id',    label:'Accounts',    hint:'books the bill in SAP, enters the accounting transaction no. and forwards it' },
-  { n:6, id:'sappay',    role:'sappay',    field:'sap_payer_id', label:'SAP payment', hint:'makes the payment entry in SAP, enters the payment transaction no. and forwards it' },
-  { n:7, id:'payer',     role:'payer',     field:'payer_id',     label:'Payer',       hint:'pays the vendor and records the RTGS / UTR no., date and amount' }
+  { n:1, id:'verifier',  role:'verifier',  field:'verifier_id',  label:'Verifier 1',  hint:'P&A compliance: salary sheet against the bill summary, PF and ESI challans, other compliances' },
+  { n:2, id:'verifier2', role:'verifier2', field:'verifier2_id', label:'Verifier 2',  hint:'GST, invoice no. and date, other compliances' },
+  { n:3, id:'verifier3', role:'verifier3', field:'verifier3_id', label:'Verifier 3',  hint:'overall check of everything once again' },
+  { n:4, id:'approver',  role:'approver',  field:'approver_id',  label:'Approver 1',  hint:'first approval' },
+  { n:5, id:'approver2', role:'approver2', field:'approver2_id', label:'Approver 2',  hint:'second approval' },
+  { n:6, id:'grn',       role:'grn',       field:'grn_user_id',  label:'GRN',         hint:'enters the GRN no. and forwards the bill' },
+  { n:7, id:'booker',    role:'accounts',  field:'booker_id',    label:'Accounts',    hint:'books the bill in SAP, enters the accounting transaction no. and forwards it' },
+  { n:8, id:'sappay',    role:'sappay',    field:'sap_payer_id', label:'SAP payment', hint:'makes the payment entry in SAP, enters the payment transaction no. and forwards it' },
+  { n:9, id:'payer',     role:'payer',     field:'payer_id',     label:'Payer',       hint:'pays the vendor and records the RTGS / UTR no., date and amount' }
 ];
 // after both approvals the bill passes through these, in order; the last one is the payment
 const VB_PROC = [
-  { stage:'grn',         n:4, role:'grn',      field:'grn_user_id',  label:'GRN',               title:'Update the GRN',                  noLabel:'GRN no.',                    pending:'GRN pending' },
-  { stage:'booking',     n:5, role:'accounts', field:'booker_id',    label:'booking in SAP',    title:'Book the bill in SAP',            noLabel:'Accounting transaction no.', pending:'booking in SAP pending' },
-  { stage:'sap_payment', n:6, role:'sappay',   field:'sap_payer_id', label:'SAP payment entry', title:'Make the payment entry in SAP',   noLabel:'Payment transaction no.',    pending:'SAP payment pending' },
-  { stage:'payment',     n:7, role:'payer',    field:'payer_id',     label:'payment',           title:'Payment',                         noLabel:'',                           pending:'payment pending' }
+  { stage:'grn',         n:6, role:'grn',      field:'grn_user_id',  label:'GRN',               title:'Update the GRN',                  noLabel:'GRN no.',                    pending:'GRN pending' },
+  { stage:'booking',     n:7, role:'accounts', field:'booker_id',    label:'booking in SAP',    title:'Book the bill in SAP',            noLabel:'Accounting transaction no.', pending:'booking in SAP pending' },
+  { stage:'sap_payment', n:8, role:'sappay',   field:'sap_payer_id', label:'SAP payment entry', title:'Make the payment entry in SAP',   noLabel:'Payment transaction no.',    pending:'SAP payment pending' },
+  { stage:'payment',     n:9, role:'payer',    field:'payer_id',     label:'payment',           title:'Payment',                         noLabel:'',                           pending:'payment pending' }
 ];
 function vbProcStage(b){ return b && b.status === 'approved' ? (b.proc_stage || (b.pay_status === 'paid' ? 'done' : 'payment')) : null; }   // bills approved before the chain existed are at the payment step
 function vbProcDef(stage){ return VB_PROC.find(s=> s.stage === stage) || null; }
@@ -3694,6 +3714,10 @@ function vbNextStage(c, after){        // same rule as the database: a step nobo
   return 'payment';
 }
 function vbHasApprover2(c){ return !!(c && c.approver2_id && c.approver2_id !== c.approver_id); }       // no separate second approver = one approval is enough
+function vbHasV2(c){ return !!(c && c.verifier2_id && c.verifier2_id !== c.verifier_id); }                          // a verification level nobody is chosen for (or the same person again) is skipped
+function vbHasV3(c){ return !!(c && c.verifier3_id && c.verifier3_id !== c.verifier_id && c.verifier3_id !== c.verifier2_id); }
+function vbVerifiersReady(){ return !vbContracts.length || 'verifier2_id' in vbContracts[0]; }                     // false until supabase-vendor-bills-verifiers.sql has been run
+function vbTurnRoles(status){ return status === 'verified1' ? ['admin', 'verifier2'] : status === 'verified2' ? ['admin', 'verifier3'] : status === 'approved1' ? ['admin', 'approver2'] : ['admin', 'verifier', 'approver']; }     // who acts on a bill in this status
 function vbChainReady(){ return !vbContracts.length || 'approver2_id' in vbContracts[0]; }                // false until supabase-vendor-bills-chain.sql has been run
 
 function vbRs(n){ return '₹' + Number(n || 0).toLocaleString('en-IN', { minimumFractionDigits:2, maximumFractionDigits:2 }); }
@@ -3753,6 +3777,7 @@ function vbStatusChip(b){
     if(b.pay_status === 'partial') return '<span class="badge pending_review">Part paid</span>' + (overdue ? ' <span class="badge overdue">Overdue</span>' : '');
     return '<span class="badge ' + (overdue ? 'overdue' : 'duesoon') + '">' + (overdue ? 'Payment overdue' : 'Approved · payment pending') + '</span>';
   }
+  if((b.status === 'verified1' || b.status === 'verified2') && vbIsVendor()) return '<span class="badge pending_review">Under review</span>';
   if(b.status === 'approved1' && vbIsVendor()) return '<span class="badge pending_review">Under approval</span>';
   const s = VB_STATUS[b.status] || { label:b.status, cls:'draft' };
   return '<span class="badge ' + s.cls + '">' + s.label + '</span>';
@@ -3767,6 +3792,8 @@ function vbNeedsMe(b){
   const sole = field=> !c[field] && admin;       // admin steps in when nobody is assigned
   if(has('vendor') && (b.status === 'draft' || b.status === 'query')) return true;
   if((b.status === 'submitted' || b.status === 'under_review') && (has('verifier') || (has('approver') && c.verifier_id === c.approver_id) || sole('verifier_id'))) return true;
+  if(b.status === 'verified1' && (has('verifier2') || sole('verifier2_id'))) return true;
+  if(b.status === 'verified2' && (has('verifier3') || sole('verifier3_id'))) return true;
   if(b.status === 'verified' && (has('approver') || sole('approver_id'))) return true;
   if(b.status === 'approved1' && (has('approver2') || sole('approver2_id'))) return true;
   if(b.status === 'approved' && b.pay_status !== 'paid'){
@@ -3778,10 +3805,16 @@ function vbNeedsMe(b){
 
 // the contract's columns a bidder may read: everything except "template", the company's standard monthly lines
 const VB_CONTRACT_COLS_OLD = 'id,tender_id,quote_id,vendor_user,vendor_name,depot_name,start_date,end_date,credit_days,tds_rate,verifier_id,approver_id,payer_id,billing_mode,km_rule,status,created_by,created_at,is_legacy,vendor_email,contract_ref,required_docs';
-const VB_CONTRACT_COLS = VB_CONTRACT_COLS_OLD + ',approver2_id,grn_user_id,booker_id,sap_payer_id';
+const VB_CONTRACT_COLS_CHAIN = VB_CONTRACT_COLS_OLD + ',approver2_id,grn_user_id,booker_id,sap_payer_id';
+const VB_CONTRACT_COLS = VB_CONTRACT_COLS_CHAIN + ',verifier2_id,verifier3_id';
 async function vbLoad(){
-  let c = await db.from('vb_contracts').select(VB_CONTRACT_COLS).order('id');
-  if(c.error) c = await db.from('vb_contracts').select(VB_CONTRACT_COLS_OLD).order('id');          // supabase-vendor-bills-chain.sql not run yet
+  let c = null;
+  for(const cols of [VB_CONTRACT_COLS + ',expense_head', VB_CONTRACT_COLS, VB_CONTRACT_COLS_CHAIN + ',expense_head', VB_CONTRACT_COLS_CHAIN, VB_CONTRACT_COLS_OLD]){          // the newest columns the database already has
+    c = await db.from('vb_contracts').select(cols).order('id');
+    if(!c.error) break;
+  }
+           // supabase-vendor-bills-verifiers.sql not run yet
+            // supabase-vendor-bills-chain.sql not run yet
   if(c.error) c = await db.from('vb_contracts').select('*').order('id');            // an older database: some columns are not there yet
   if(c.error){ vbAvailable = false; vbContracts = []; vbBills = []; return false; }   // supabase-vendor-bills.sql not run yet
   if(!vbIsVendor()){                                                                // company staff: the standard comes through a function
@@ -3886,17 +3919,19 @@ function vbStepper(b){
   let at = 0;                                   // how many steps are done
   if(b.status === 'submitted') at = 1;
   else if(b.status === 'under_review' || b.status === 'query') at = 2;
-  else if(b.status === 'verified') at = 3;
-  else if(b.status === 'approved1') at = vendor ? 3 : 4;
-  else if(b.status === 'approved') at = vendor ? (ps === 'done' ? 5 : 4) : ({ grn:5, booking:6, sap_payment:7, payment:8, done:9 }[ps] || 8);
+  else if(b.status === 'verified1') at = vendor ? 2 : 3;
+  else if(b.status === 'verified2') at = vendor ? 2 : 4;
+  else if(b.status === 'verified') at = vendor ? 3 : 5;
+  else if(b.status === 'approved1') at = vendor ? 3 : 6;
+  else if(b.status === 'approved') at = vendor ? (ps === 'done' ? 5 : 4) : ({ grn:7, booking:8, sap_payment:9, payment:10, done:11 }[ps] || 10);
   // steps nobody is chosen for are not shown to the company
-  const hidden = i=> !vendor && !!c && ((i === 4 && !vbHasApprover2(c)) || (i === 5 && !c.grn_user_id && !b.grn_no) || (i === 6 && !c.booker_id && !b.booking_no) || (i === 7 && !c.sap_payer_id && !b.sap_pay_no));
+  const hidden = i=> !vendor && !!c && ((i === 3 && !vbHasV2(c) && !b.ver2_by) || (i === 4 && !vbHasV3(c) && !b.ver3_by) || (i === 6 && !vbHasApprover2(c)) || (i === 7 && !c.grn_user_id && !b.grn_no) || (i === 8 && !c.booker_id && !b.booking_no) || (i === 9 && !c.sap_payer_id && !b.sap_pay_no));
   let now = -1;
   for(let i = 0; i < labels.length; i++){ if(i < at && !hidden(i)) now = i; }
   return '<div class="vb-steps">' + labels.map((s, i)=> {
     if(hidden(i)) return '';
     const done = i < at;
-    const label = (i === 1 && b.status === 'query') ? 'Query with vendor' : (i === last && b.pay_status === 'partial' ? 'Part paid' : s);
+    const label = (i === 1 && b.status === 'query') ? 'Query with vendor' : (i === last && b.pay_status === 'partial' ? 'Part paid' : (i === 2 && !vendor && c && (vbHasV2(c) || vbHasV3(c)) ? 'Verifier 1' : s));
     return '<span class="vb-step' + (done ? ' done' : '') + (i === now ? ' now' : '') + (i === 1 && b.status === 'query' ? ' bad' : '') + '">' + (done ? '✓ ' : '') + label + '</span>';
   }).filter(Boolean).join('<span class="vb-arrow">›</span>') + '</div>';
 }
@@ -3907,6 +3942,8 @@ function vbWaitingHtml(b){
   if(!c || vbIsVendor()) return '';
   let label = '', field = '';
   if(b.status === 'submitted' || b.status === 'under_review'){ label = 'Verification'; field = 'verifier_id'; }
+  else if(b.status === 'verified1'){ label = 'Verification 2 (Verifier 2)'; field = 'verifier2_id'; }
+  else if(b.status === 'verified2'){ label = 'Verification 3 (Verifier 3)'; field = 'verifier3_id'; }
   else if(b.status === 'verified'){ label = 'First approval (Approver 1)'; field = 'approver_id'; }
   else if(b.status === 'approved1'){ label = 'Second approval (Approver 2)'; field = 'approver2_id'; }
   else if(b.status === 'approved' && b.pay_status !== 'paid'){
@@ -3936,6 +3973,11 @@ function vbDocs(c){
   return list.map(d=> d.code === 'invoice' ? Object.assign({}, d, { required:true }) : d);
 }
 function vbDocKind(code){ return code === 'invoice' ? 'invoice' : 'doc:' + code; }
+// which verifier checks a document: the level set on the contract (default: invoice and GST proof -> Verifier 2, the rest -> Verifier 1);
+// a level nobody is chosen for falls back to the one before (same rule as the database)
+function vbDocLevelRaw(d){ const l = Number(d && d.level); return [1, 2, 3].indexOf(l) >= 0 ? l : (d && (d.code === 'invoice' || d.code === 'gst_proof') ? 2 : 1); }
+function vbDocLevel(c, d){ let l = vbDocLevelRaw(d); if(l === 3 && !vbHasV3(c)) l = 2; if(l === 2 && !vbHasV2(c)) l = 1; return l; }
+function vbCurLevel(b){ return b.status === 'under_review' ? 1 : b.status === 'verified1' ? 2 : b.status === 'verified2' ? 3 : 0; }      // the verification level a bill is at (0 = none)
 function vbKindLabel(kind, c){
   if(kind === 'invoice') return 'Invoice';
   if(kind === 'support') return 'Supporting document';
@@ -4177,7 +4219,7 @@ function vbAmountsHtml(b, showCertified){
 // Contract rate per KM: per-KM contracts = the rate per KM. Management-fee contracts = (monthly manpower and cost lines + the management
 // fee on the assured KM) / assured KM per month. Assured KM per month = buses x assured KM per bus per year / 12 x fleet availability %.
 let vbMisData = null, vbMisLoading = false, vbMisError = '', vbMisCharts = [], vbMisLast = null;
-let vbMisFilter = { operator:'', type:'', status:'active', period:'all' };
+let vbMisFilter = { operator:'', type:'', head:'', status:'active', period:'all' };
 const misN = n=> (n == null || !isFinite(n)) ? '—' : Number(n).toLocaleString('en-IN', { maximumFractionDigits:0 });
 const misR = n=> (n == null || !isFinite(n)) ? '—' : '₹' + Number(n).toLocaleString('en-IN', { minimumFractionDigits:2, maximumFractionDigits:2 });
 const misC = n=> { if(n == null || !isFinite(n)) return '—'; const a = Math.abs(n), s = n < 0 ? '−' : ''; return a >= 1e7 ? s + '₹' + (a / 1e7).toFixed(2) + ' Cr' : a >= 1e5 ? s + '₹' + (a / 1e5).toFixed(2) + ' L' : s + '₹' + Math.round(a).toLocaleString('en-IN'); };
@@ -4271,7 +4313,7 @@ function vbMisMissing(c, bills){
 }
 function vbMisBuild(){
   const f = vbMisFilter, today = vbToday();
-  const contracts = vbContracts.filter(c=> (!f.operator || c.vendor_name === f.operator) && (!f.type || c.billing_mode === f.type) && (!f.status || c.status === f.status));
+  const contracts = vbContracts.filter(c=> (!f.operator || c.vendor_name === f.operator) && (!f.type || c.billing_mode === f.type) && (!f.head || (f.head === '__none' ? !String(c.expense_head || '').trim() : String(c.expense_head || '').trim() === f.head)) && (!f.status || c.status === f.status));
   const pays = {};
   vbMisData.payments.filter(p=> !p.voided).forEach(p=> { (pays[p.bill_id] = pays[p.bill_id] || []).push(p); });
   const drvLines = vbMisData.drv.filter(l=> isDriverLineItem({ activity_name:l.description }));
@@ -4359,7 +4401,7 @@ function misSpecs(m){
     { t:'Months with no bill', r:1, v:o=> o.missing, h:o=> o.missing ? chip(o.missing, 'bad') : chip('0', 'ok') } ],
     foot:['Total', misN(t.count), misC(t.billed), misC(t.inProc), misC(t.approved), misC(t.paid), misC(t.outstanding), misC(t.overdue), misN(t.queries), misD(misAvg(t.subApp)), misD(misAvg(t.appPay)), misP(t.paidN ? t.onTime / t.paidN * 100 : null), String(t.missing)] };
   const ct = { title:'Contract / depot-wise rates and billing', rows:m.rows, cols:[
-    { t:'Operator', v:r=> r.c.vendor_name }, { t:'Depot', v:r=> r.c.depot_name },
+    { t:'Operator', v:r=> r.c.vendor_name }, { t:'Depot', v:r=> r.c.depot_name }, { t:'Expense head', v:r=> r.c.expense_head || '' },
     { t:'Type', v:r=> r.c.billing_mode === 'per_km' ? 'Per KM' : 'Management fee', h:r=> chip(r.c.billing_mode === 'per_km' ? 'Per KM' : 'Management fee', r.c.billing_mode === 'per_km' ? 'ok' : '') },
     { t:'Buses', r:1, v:r=> r.fl.buses, f:misN }, { t:'Fleet mix', v:r=> r.fl.models.map(x=> x.model + ' ×' + x.buses).join(', ') }, { t:'Assured KM / month', r:1, v:r=> r.fl.assuredKm, f:misN },
     { t:'Contract ₹/KM (excl. GST)', r:1, v:r=> r.rt.excl, f:misR }, { t:'Contract ₹/KM (incl. GST)', r:1, v:r=> r.rt.incl, f:misR }, { t:'Mgmt fee ₹/KM', r:1, v:r=> r.rt.feeRate, f:misR },
@@ -4369,6 +4411,18 @@ function misSpecs(m){
     { t:'Billed ₹/KM (actual)', r:1, v:r=> r.bl.actualRate, f:misR }, { t:'KM run vs assured', r:1, v:r=> r.bl.kmUtil, f:misP }, { t:'Bills', r:1, v:r=> r.bl.count, f:misN },
     { t:'Months with no bill', r:1, v:r=> r.missing.length, h:r=> r.missing.length ? chip(r.missing.length, 'bad', r.missing.map(vbMonth).join(', ')) : chip('0', 'ok') },
     { t:'Status', v:r=> r.c.status } ] };
+  const hmap = {};
+  m.rows.forEach(r=> {
+    const k = String(r.c.expense_head || '').trim() || '(not set)', h = hmap[k] = hmap[k] || { name:k, n:0, buses:0, monthly:0, billed:0, approved:0, paid:0, outstanding:0, overdue:0 };
+    h.n++; h.buses += r.fl.buses; h.monthly += r.rt.monthly || 0;
+    ['billed', 'approved', 'paid', 'outstanding', 'overdue'].forEach(x=> { h[x] += r.bl[x]; });
+  });
+  const hdRows = Object.values(hmap).sort((a, b)=> (a.name === '(not set)') - (b.name === '(not set)') || b.monthly - a.monthly || a.name.localeCompare(b.name));
+  const hd = { title:'Expense head-wise summary', rows:hdRows, cols:[
+    { t:'Expense head', v:h=> h.name }, { t:'Contracts', r:1, v:h=> h.n, f:misN }, { t:'Buses', r:1, v:h=> h.buses, f:misN }, { t:'Contract value / month (excl. GST)', r:1, v:h=> h.monthly || null, f:misC },
+    { t:'Billed (taxable)', r:1, v:h=> h.billed, f:misC }, { t:'Approved (net payable)', r:1, v:h=> h.approved, f:misC }, { t:'Paid', r:1, v:h=> h.paid, f:misC },
+    { t:'Outstanding', r:1, v:h=> h.outstanding, f:misC }, { t:'Overdue', r:1, v:h=> h.overdue, h:h=> h.overdue > 0.005 ? chip(misC(h.overdue), 'bad') : '—' } ],
+    foot:['Total', misN(t.n), misN(t.buses), misC(t.monthly || null), misC(t.billed), misC(t.approved), misC(t.paid), misC(t.outstanding), misC(t.overdue)] };
   const dRows = m.rows.filter(r=> r.dr);
   const dv = { title:'Depot-wise driver cost (management-fee contracts)', rows:dRows, empty:'No management-fee contract with a Drivers line in the current filters.', cols:[
     { t:'Operator', v:r=> r.c.vendor_name }, { t:'Depot', v:r=> r.c.depot_name }, { t:'Buses', r:1, v:r=> r.fl.buses, f:misN },
@@ -4380,7 +4434,7 @@ function misSpecs(m){
     foot:['Total', '', misN(dRows.reduce((n, r)=> n + r.fl.buses, 0)), misN(dRows.reduce((n, r)=> n + r.dr.qty, 0)), '', '', misC(dRows.reduce((n, r)=> n + r.dr.cost, 0)), misR((() => { const b = dRows.reduce((n, r)=> n + r.fl.buses, 0); return b > 0 ? dRows.reduce((n, r)=> n + r.dr.cost, 0) / b : null; })()), '', '', '', '', '', ''] };
   const fleet = { title:'Fleet by bus model (buses)', rows:m.ops, cols:[ { t:'Operator', v:o=> o.name } ].concat(m.models.map(k=> ({ t:pmEsc(k), r:1, v:o=> o.models[k] || 0, f:x=> x ? misN(x) : '—' }))).concat([{ t:'Total', r:1, v:o=> o.buses, f:misN }]),
     foot:['Total'].concat(m.models.map(k=> misN(m.ops.reduce((n, o)=> n + (o.models[k] || 0), 0)))).concat([misN(t.buses)]) };
-  return { opA, opB, ct, dv, fleet };
+  return { opA, opB, hd, ct, dv, fleet };
 }
 function vbRenderMis(box){
   vbMisCharts.forEach(c=> { try{ c.destroy(); }catch(e){ /* already gone */ } });
@@ -4390,9 +4444,11 @@ function vbRenderMis(box){
   const m = vbMisLast = vbMisBuild(), f = vbMisFilter, t = m.t, sp = misSpecs(m), tc = themeColors();
   const sel = (key, label, list)=> '<div class="field" style="margin:0;"><label>' + label + '</label><select data-mis-f="' + key + '">' + list.map(o=> '<option value="' + pmEsc(o[0]) + '"' + (String(f[key]) === String(o[0]) ? ' selected' : '') + '>' + pmEsc(o[1]) + '</option>').join('') + '</select></div>';
   const opNames = [...new Set(vbContracts.map(c=> c.vendor_name))].sort();
+  const heads = vbExpenseHeads();
   const periodLabel = { all:'All time', fy:'This financial year', '6m':'Last 6 months', '3m':'Last 3 months' }[f.period] || 'All time';
   const toolbar = '<div class="panel" style="padding:12px 14px; margin-bottom:14px;"><div style="display:flex; gap:12px; flex-wrap:wrap; align-items:flex-end;">'
     + sel('operator', 'Operator', [['', 'All operators']].concat(opNames.map(n=> [n, n]))) + sel('type', 'Billing type', [['', 'All'], ['per_km', 'Per KM'], ['management', 'Management fee']])
+    + (heads.length ? sel('head', 'Expense head', [['', 'All expense heads']].concat(heads.map(h=> [h, h])).concat([['__none', '(not set)']])) : '')
     + sel('status', 'Contract status', [['active', 'Active'], ['closed', 'Closed'], ['', 'All']]) + sel('period', 'Billing period (for amounts)', [['all', 'All time'], ['fy', 'This financial year'], ['6m', 'Last 6 months'], ['3m', 'Last 3 months']])
     + '<button type="button" class="btn small" id="vbMisCsv" style="margin-left:auto;">⬇ Download CSV</button></div></div>';
   const wRate = t.kmRated > 0 ? t.monthly / t.kmRated : null, wRateIncl = t.kmRated > 0 ? t.monthlyIncl / t.kmRated : null;
@@ -4421,6 +4477,7 @@ function vbRenderMis(box){
   box.innerHTML = toolbar + kpis + charts
     + sec(sp.opA, 'Average ₹/KM is weighted by assured KM. Management-fee contracts are converted: (monthly manpower and cost lines + management fee on the assured KM) ÷ assured KM per month. Contracts without fleet details are left out of the averages.')
     + sec(sp.opB, 'Amounts are for the billing period selected above. Overdue = approved bills past their due date and not fully paid. "Months with no bill" counts months since billing start with no submitted bill.')
+    + (heads.length ? sec(sp.hd, 'Contracts grouped by the expense head set on each contract. Amounts are for the billing period selected above.') : '')
     + sec(sp.ct, 'Billed ₹/KM (actual) = taxable amount of the bills in the period ÷ KM run entered on them (all-in for management-fee bills). KM run vs assured = KM run ÷ assured KM for the same months.')
     + sec(sp.dv, 'Contract cost is the Drivers line of the contract standard (drivers × rate). "Billed" is the certified Drivers line of the last submitted bill; red above +5%, amber below −5% of the contract.')
     + sec(sp.fleet);
@@ -4459,7 +4516,7 @@ function vbMisCsv(){
   if(!vbMisLast) return;
   const sp = misSpecs(vbMisLast), out = [];
   const esc = v=> { const s = v == null ? '' : String(v); return /[",\n\r]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
-  [sp.opA, sp.opB, sp.ct, sp.dv, sp.fleet].forEach(s=> {
+  [sp.opA, sp.opB, sp.hd, sp.ct, sp.dv, sp.fleet].forEach(s=> {
     out.push(esc(s.title));
     out.push(s.cols.map(c=> esc(String(c.t).replace(/&amp;/g, '&'))).join(','));
     s.rows.forEach(x=> out.push(s.cols.map(c=> { const v = c.v ? c.v(x) : ''; return esc(typeof v === 'number' ? Math.round(v * 100) / 100 : v); }).join(',')));
@@ -4494,6 +4551,8 @@ function vbRenderStaff(){
     submitted: live.filter(b=> b.status === 'submitted').length,
     review: live.filter(b=> b.status === 'under_review').length,
     query: live.filter(b=> b.status === 'query').length,
+    verified1: live.filter(b=> b.status === 'verified1').length,
+    verified2: live.filter(b=> b.status === 'verified2').length,
     verified: live.filter(b=> b.status === 'verified').length,
     approved1: live.filter(b=> b.status === 'approved1').length,
     proc: live.filter(inProc).length,
@@ -4504,7 +4563,7 @@ function vbRenderStaff(){
   const owed = list=> list.reduce((n, b)=> n + Number(b.net_payable) - Number(b.paid_amount), 0);
   const payable = owed(live.filter(atPay)), inProcAmt = owed(live.filter(inProc));
   const procBy = st=> live.filter(b=> b.status === 'approved' && vbProcStage(b) === st).length;
-  const cards = [['me', 'Needs my action', cnt.me, 'accent'], ['submitted', 'Awaiting review', cnt.submitted, 'duesoon'], ['review', 'Under review', cnt.review, 'pending'], ['query', 'Query with vendor', cnt.query, 'overdue'],
+  const cards = [['me', 'Needs my action', cnt.me, 'accent'], ['submitted', 'Awaiting review', cnt.submitted, 'duesoon'], ['review', 'Under review', cnt.review, 'pending'], ...(cnt.verified1 || vbFilter.kpi === 'verified1' ? [['verified1', 'Awaiting Verifier 2', cnt.verified1, 'pending']] : []), ...(cnt.verified2 || vbFilter.kpi === 'verified2' ? [['verified2', 'Awaiting Verifier 3', cnt.verified2, 'pending']] : []), ['query', 'Query with vendor', cnt.query, 'overdue'],
     ['verified', 'Awaiting Approver 1', cnt.verified, 'pending'], ['approved1', 'Awaiting Approver 2', cnt.approved1, 'pending'], ['proc', 'GRN / SAP stages', cnt.proc, 'duesoon'], ['unpaid', 'Payment pending', cnt.unpaid, 'duesoon'], ['overdue', 'Payment overdue', cnt.overdue, 'overdue'], ['paid', 'Paid', cnt.paid, 'ontrack']];
   const kpiHtml = '<div class="kpi-row" style="grid-template-columns:repeat(auto-fit,minmax(140px,1fr));">' + cards.map(c=>
     '<div class="kpi ' + (c[3] === 'accent' ? 'total' : c[3]) + (vbFilter.kpi === c[0] ? ' vb-kpi-on' : '') + '" data-vb-kpi="' + c[0] + '" style="cursor:pointer;"><div class="kpi-label">' + c[1] + '</div><div class="kpi-value">' + c[2] + '</div>'
@@ -4517,6 +4576,8 @@ function vbRenderStaff(){
     if(vbFilter.kpi === 'submitted' && b.status !== 'submitted') return false;
     if(vbFilter.kpi === 'review' && b.status !== 'under_review') return false;
     if(vbFilter.kpi === 'query' && b.status !== 'query') return false;
+    if(vbFilter.kpi === 'verified1' && b.status !== 'verified1') return false;
+    if(vbFilter.kpi === 'verified2' && b.status !== 'verified2') return false;
     if(vbFilter.kpi === 'verified' && b.status !== 'verified') return false;
     if(vbFilter.kpi === 'approved1' && b.status !== 'approved1') return false;
     if(vbFilter.kpi === 'proc' && !inProc(b)) return false;
@@ -4545,7 +4606,7 @@ function vbRenderStaff(){
         + '<td><b>' + pmEsc(c.vendor_name || '—') + '</b><div class="pm-sub">' + pmEsc(c.depot_name || '') + '</div></td>'
         + '<td>' + vbMonth(b.period_month) + '</td><td>' + pmEsc(b.invoice_number || '—') + '<div class="pm-sub">' + (b.invoice_date ? fmtDate(b.invoice_date) : '') + '</div></td>'
         + '<td style="text-align:right;">' + vbRs(Number(b.claimed_taxable) + Number(b.claimed_gst)) + '</td>'
-        + '<td style="text-align:right;">' + (['approved', 'approved1', 'verified', 'under_review'].indexOf(b.status) >= 0 ? vbRs(b.net_payable) : '—') + '</td>'
+        + '<td style="text-align:right;">' + (['approved', 'approved1', 'verified', 'verified1', 'verified2', 'under_review'].indexOf(b.status) >= 0 ? vbRs(b.net_payable) : '—') + '</td>'
         + '<td>' + vbStatusChip(b) + (vbNeedsMe(b) ? ' <span class="pm-chip warn">your move</span>' : '') + '</td>'
         + '<td class="pm-sub">' + pmEsc(dueTxt) + '</td><td><button type="button" class="btn small" data-vb-open="' + b.id + '">Open</button></td></tr>';
     }).join('') + '</tbody></table></div>'
@@ -4567,20 +4628,85 @@ function vbRenderContracts(box){
       + awardedNoContract.map(t=> '<div class="hm-act"><div class="hm-main"><div class="hm-title">' + pmEsc(t.depot_name) + '</div><div class="hm-meta">' + pmEsc(awardedVendorNameFor(t) || '') + ' · ' + pmEsc(billingTypeLabel(t.billing_type)) + '</div></div>'
         + '<div class="hm-acts"><button type="button" class="btn small primary" data-vb-setup="' + t.id + '">Set up billing</button></div></div>').join('') + '</div>'
     : '';
-  const rows = vbContracts.map(c=> {
+  // ----- configuration check: what is missing (red) or skipped (amber) on each contract -----
+  const f = vbCfgFilter, q = f.q.trim().toLowerCase();
+  const base = vbContracts.filter(c=> (!f.status || c.status === f.status) && (!q || ((c.vendor_name || '') + ' ' + (c.depot_name || '') + ' ' + (c.contract_ref || '') + ' ' + (c.expense_head || '')).toLowerCase().indexOf(q) >= 0));
+  const gaps = {}; base.forEach(c=> { gaps[c.id] = vbCfgGaps(c); });
+  const levelOf = k=> (VB_CFG.find(x=> x[0] === k) || [])[2];
+  const shown = base.filter(c=> {
+    const g = gaps[c.id];
+    if(!f.cfg) return true;
+    if(f.cfg === 'any') return g.length > 0;
+    if(f.cfg === 'missing') return g.some(k=> levelOf(k) === 'bad');
+    if(f.cfg === 'skipped') return g.some(k=> levelOf(k) === 'warn');
+    if(f.cfg === 'ok') return g.length === 0;
+    return g.indexOf(f.cfg) >= 0;
+  });
+  const chipBtn = (key, label, n, cls)=> '<span class="pm-chip ' + (cls || '') + (f.cfg === key ? ' active' : '') + '" data-vb-cfg="' + key + '" style="cursor:pointer;" title="Click to filter">' + label + ' · ' + n + '</span>';
+  const cnt = k=> base.filter(c=> gaps[c.id].indexOf(k) >= 0).length;
+  const chips = [chipBtn('', 'All', base.length, ''),
+    chipBtn('any', 'Any gap', base.filter(c=> gaps[c.id].length).length, 'warn'),
+    chipBtn('missing', 'Something missing', base.filter(c=> gaps[c.id].some(k=> levelOf(k) === 'bad')).length, 'bad'),
+    chipBtn('skipped', 'Something skipped', base.filter(c=> gaps[c.id].some(k=> levelOf(k) === 'warn')).length, 'warn'),
+    chipBtn('ok', 'Fully configured', base.filter(c=> !gaps[c.id].length).length, 'ok')]
+    .concat(VB_CFG.filter(x=> cnt(x[0]) > 0 || f.cfg === x[0]).map(x=> chipBtn(x[0], x[1], cnt(x[0]), x[2]))).join(' ');
+  const rows = shown.map(c=> {
     const n = vbBills.filter(b=> b.contract_id === c.id && b.status !== 'draft').length;
-    return '<tr><td><b>' + pmEsc(c.vendor_name) + '</b>' + (c.is_legacy ? ' <span class="pm-chip">Existing</span>' : '') + '<div class="pm-sub">' + pmEsc(c.depot_name || '') + (c.contract_ref ? ' · ' + pmEsc(c.contract_ref) : '') + '</div></td>'
+    return '<tr><td><b>' + pmEsc(c.vendor_name) + '</b>' + (c.is_legacy ? ' <span class="pm-chip">Existing</span>' : '') + '<div class="pm-sub">' + pmEsc(c.depot_name || '') + (c.contract_ref ? ' · ' + pmEsc(c.contract_ref) : '') + (c.expense_head ? ' · <span class="pm-chip">' + pmEsc(c.expense_head) + '</span>' : '') + '</div></td>'
       + '<td>' + (c.vendor_user ? pmEsc(pmWho(c.vendor_user)) : (c.is_legacy ? '<span class="pm-chip bad">Not linked yet</span>' : '—')) + '</td><td>' + (c.billing_mode === 'per_km' ? 'Per KM' : 'Management fee') + '</td>'
       + '<td>' + fmtDate(c.start_date) + (c.end_date ? ' → ' + fmtDate(c.end_date) : ' →') + '</td>'
-      + VB_CHAIN.map(st=> '<td>' + (c[st.field] ? pmEsc(pmWho(c[st.field])) : '<span class="pm-sub">' + (st.id === 'approver2' || st.id === 'grn' || st.id === 'booker' || st.id === 'sappay' ? 'skipped' : '—') + '</span>') + '</td>').join('')
+      + VB_CHAIN.map(st=> '<td>' + (c[st.field] ? pmEsc(pmWho(c[st.field])) : '<span class="pm-sub">' + (st.id === 'verifier2' || st.id === 'verifier3' || st.id === 'approver2' || st.id === 'grn' || st.id === 'booker' || st.id === 'sappay' ? 'skipped' : '—') + '</span>') + '</td>').join('')
       + '<td>' + c.credit_days + ' d</td><td>' + Number(c.tds_rate) + '%</td><td>' + n + '</td><td>' + (c.status === 'active' ? '<span class="badge ontrack">Active</span>' : '<span class="badge closed">Closed</span>')
       + '</td><td><button type="button" class="btn small" data-vb-editc="' + c.id + '">Edit</button></td></tr>';
   }).join('');
   const unlinked = vbContracts.filter(c=> c.is_legacy && !c.vendor_user).length;
+  const toolbar = '<div class="panel" style="margin-bottom:14px; padding:12px 14px;"><div class="panel-title" style="margin-bottom:8px;">Configuration check <span style="text-transform:none; letter-spacing:0; font-weight:400;">(click a chip to show only those contracts)</span></div>'
+    + '<div style="display:flex; gap:6px; flex-wrap:wrap; margin-bottom:10px;">' + chips + '</div>'
+    + '<div style="display:flex; gap:12px; flex-wrap:wrap; align-items:flex-end;"><div class="field" style="margin:0;"><label>Search</label><input type="text" id="vbcfQ" value="' + pmEsc(f.q) + '" placeholder="Operator, depot or reference…" style="min-width:240px;"></div>'
+    + '<div class="field" style="margin:0;"><label>Contract status</label><select id="vbcfStatus"><option value=""' + (!f.status ? ' selected' : '') + '>All</option><option value="active"' + (f.status === 'active' ? ' selected' : '') + '>Active</option><option value="closed"' + (f.status === 'closed' ? ' selected' : '') + '>Closed</option></select></div>'
+    + (f.cfg || f.q || f.status ? '<button type="button" class="btn small" id="vbcfClear">Clear filters</button>' : '') + '</div>'
+    + (!vbChainReady() ? '<div class="footer-note" style="margin-top:8px; color:var(--overdue);">The 7-step chain SQL has not been run, so Approver 2, GRN, Accounts and SAP payment are not checked.</div>' : '') + '</div>';
   box.innerHTML = '<div style="margin-bottom:12px; display:flex; gap:10px; align-items:center; flex-wrap:wrap;"><button type="button" class="btn primary small" data-vb-addlegacy>+ Add a running contract (awarded before TrackIt)</button>'
-    + (unlinked ? '<span class="pm-chip bad">' + unlinked + ' not linked to a bidder login yet</span>' : '') + '</div>' + todo + '<div class="panel"><div class="panel-title">Billing contracts <span class="count">' + vbContracts.length + '</span></div>'
+    + (unlinked ? '<span class="pm-chip bad">' + unlinked + ' not linked to a bidder login yet</span>' : '')
+    + (awardedNoContract.length ? '<span class="pm-chip bad">' + awardedNoContract.length + ' awarded tender' + (awardedNoContract.length === 1 ? '' : 's') + ' without billing set-up</span>' : '') + '</div>' + todo + toolbar
+    + '<div class="panel"><div class="panel-title">Billing contracts <span class="count">' + (shown.length === vbContracts.length ? vbContracts.length : shown.length + ' of ' + vbContracts.length) + '</span></div>'
     + (rows ? '<div class="table-wrap"><table><thead><tr><th>Vendor / depot</th><th>Bidder login</th><th>Billing</th><th>Period</th>' + VB_CHAIN.map(st=> '<th>' + st.n + ' ' + st.label + '</th>').join('') + '<th>Credit</th><th>TDS</th><th>Bills</th><th>Status</th><th></th></tr></thead><tbody>' + rows + '</tbody></table></div>'
-      : '<div class="empty-state">No contract yet. Once a tender is awarded, set up its billing here.</div>') + '</div>';
+      : '<div class="empty-state">' + (vbContracts.length ? 'No contract matches these filters.' : 'No contract yet. Once a tender is awarded, set up its billing here.') + '</div>') + '</div>';
+}
+
+// what is missing (red) or skipped (amber) on a contract
+const VB_CFG = [
+  ['login', 'No bidder login', 'bad'], ['verifier', 'No verifier', 'bad'], ['approver', 'No approver 1', 'bad'], ['payer', 'No payer', 'bad'], ['clash', 'Payer is also verifier / approver', 'bad'],
+  ['terms', 'Rates / lines missing', 'bad'], ['credit', 'Credit period not set', 'bad'],
+  ['verifier2', 'Verifier 2 skipped', 'warn'], ['verifier3', 'Verifier 3 skipped', 'warn'], ['approver2', 'Approver 2 skipped', 'warn'], ['grn', 'GRN skipped', 'warn'], ['booker', 'Accounts skipped', 'warn'], ['sappay', 'SAP payment skipped', 'warn'],
+  ['docs', 'Only invoice required', 'warn'], ['tds', 'TDS 0%', 'warn']
+];
+let vbCfgFilter = { cfg:'', status:'', q:'' };
+function vbCfgGaps(c){
+  const g = [];
+  if(!c.vendor_user) g.push('login');
+  if(!c.verifier_id) g.push('verifier');
+  if(!c.approver_id) g.push('approver');
+  if(!c.payer_id) g.push('payer');
+  else if([c.verifier_id, c.verifier2_id, c.verifier3_id, c.approver_id, c.approver2_id].indexOf(c.payer_id) >= 0) g.push('clash');
+  const rule = c.km_rule || {};
+  const termsOk = c.billing_mode === 'per_km' ? (Number(rule.rate_per_km) > 0 && Array.isArray(rule.models) && rule.models.length > 0) : ((Array.isArray(c.template) && c.template.length > 0) || vbHasFee(c));
+  if(!termsOk) g.push('terms');
+  if(!(Number(c.credit_days) > 0)) g.push('credit');
+  if(vbVerifiersReady()){
+    if(!vbHasV2(c)) g.push('verifier2');
+    if(!vbHasV3(c)) g.push('verifier3');
+  }
+  if(vbChainReady()){
+    if(!vbHasApprover2(c)) g.push('approver2');
+    if(!c.grn_user_id) g.push('grn');
+    if(!c.booker_id) g.push('booker');
+    if(!c.sap_payer_id) g.push('sappay');
+  }
+  const docs = Array.isArray(c.required_docs) ? c.required_docs.filter(d=> d && d.code && d.label) : [];
+  if(docs.length <= 1) g.push('docs');
+  if(!(Number(c.tds_rate) > 0)) g.push('tds');
+  return g;
 }
 
 // the monthly bill lines come from what was awarded (same maths as the comparative)
@@ -4695,16 +4821,17 @@ function vbAddFleetDrivers(template, fl){
 }
 
 function vbDocRowHtml(d){
-  const fixed = d.code === 'invoice';
+  const fixed = d.code === 'invoice', lv = vbDocLevelRaw(d);
   return '<div class="vb-doc-row" data-code="' + pmEsc(d.code || '') + '"><div class="vb-doc-label"><input type="text" class="vbc-doc-label" maxlength="60" placeholder="Document name" value="' + pmEsc(d.label || '') + '"' + (fixed ? ' readonly' : '') + '></div>'
     + '<div class="vb-doc-label"><input type="text" class="vbc-doc-hint" maxlength="120" placeholder="Note for the vendor (optional)" value="' + pmEsc(d.hint || '') + '"></div>'
     + '<select class="vbc-doc-req"' + (fixed ? ' disabled' : '') + '><option value="1"' + (d.required ? ' selected' : '') + '>Mandatory</option><option value="0"' + (d.required ? '' : ' selected') + '>Optional</option></select>'
+    + '<select class="vbc-doc-level" title="Which verifier checks this document"><option value="1"' + (lv === 1 ? ' selected' : '') + '>Verifier 1</option><option value="2"' + (lv === 2 ? ' selected' : '') + '>Verifier 2</option><option value="3"' + (lv === 3 ? ' selected' : '') + '>Verifier 3</option></select>'
     + (fixed ? '<span style="width:34px;"></span>' : '<button type="button" class="btn small" data-vbc-rmdoc>✕</button>') + '</div>';
 }
 function vbCollectDocs(){
   return [...document.querySelectorAll('#vbc-docs .vb-doc-row')].map(r=> ({
     code:r.dataset.code || null, label:r.querySelector('.vbc-doc-label').value.trim(), hint:r.querySelector('.vbc-doc-hint').value.trim(),
-    required:r.dataset.code === 'invoice' || r.querySelector('.vbc-doc-req').value === '1'
+    required:r.dataset.code === 'invoice' || r.querySelector('.vbc-doc-req').value === '1', level:Number(r.querySelector('.vbc-doc-level').value) || 1
   })).filter(d=> d.label);
 }
 let vbSetupCtx = null;       // { tenderId, contractId, mode, template, kmRule }
@@ -4748,6 +4875,7 @@ async function vbOpenSetup(tenderId, contractId){
       + '<button type="button" class="btn small" data-vbc-adddoc>+ Add a document</button> <button type="button" class="btn small" data-vbc-addstd>+ Add the standard set (PF, ESI, GST proof, salary sheet)</button></div>';
     document.getElementById('vbContractBody').innerHTML =
       '<div class="pm-meta" style="margin-bottom:8px;">Vendor: <b>' + pmEsc(c ? c.vendor_name : (tender && awardedVendorNameFor(tender)) || '') + '</b> · Billing basis: <b>' + (mode === 'per_km' ? 'Per KM' : 'Management fee') + '</b></div>'
+      + vbExpenseHeadHtml(c)
       + '<div class="row2"><div class="field"><label>Billing starts</label><input type="date" id="vbc-start" value="' + (c ? c.start_date : today.slice(0, 8) + '01') + '"' + (c ? ' disabled' : '') + '></div>'
       + '<div class="field"><label>Contract ends <span style="text-transform:none; letter-spacing:0;">(optional)</span></label><input type="date" id="vbc-end" value="' + (c && c.end_date ? c.end_date : '') + '"></div></div>'
       + '<div class="row2"><div class="field"><label>Credit period <span style="text-transform:none; letter-spacing:0;">(days to pay after approval)</span></label><input type="text" inputmode="numeric" autocomplete="off" class="vb-n" id="vbc-credit" value="' + vbNumStr(c ? c.credit_days : 30) + '"></div>'
@@ -4893,6 +5021,7 @@ async function vbOpenLegacy(c){
     + '<div class="field"><label>' + lab('Bidder login', 'the registered account that will submit these bills') + '</label><select id="vbl-user"><option value="">— not registered yet / link later —</option>'
     + vend.map(p=> '<option value="' + p.id + '"' + (c && c.vendor_user === p.id ? ' selected' : '') + '>' + pmEsc(vbVendorLabel(p)) + '</option>').join('') + '</select>'
     + '</div>'
+    + vbExpenseHeadHtml(c)
     + '<div class="row2"><div class="field"><label>Billing basis</label><select id="vbl-mode"' + (c ? ' disabled' : '') + '><option value="per_km"' + (mode === 'per_km' ? ' selected' : '') + '>Per KM</option><option value="management"' + (mode === 'management' ? ' selected' : '') + '>Management fee</option></select></div>'
     + '<div class="field"><label>' + lab('Billing starts', 'first month he can bill on TrackIt; choose an earlier month to allow back-bills') + '</label><input type="date" id="vbc-start" value="' + (c ? c.start_date : today.slice(0, 8) + '01') + '"></div></div>'
     + '<div class="row2"><div class="field"><label>' + lab('Contract ends', 'optional') + '</label><input type="date" id="vbc-end" value="' + (c && c.end_date ? c.end_date : '') + '"></div>'
@@ -4990,34 +5119,60 @@ function vbCanApproveNow(b, c){
   if(b.status === 'approved1') return vbCan(c, ['admin', 'approver2']);
   if(!vbCan(c, ['admin', 'approver'])) return false;
   if(b.status === 'verified') return true;
-  return b.status === 'under_review' && (c.verifier_id === c.approver_id || !c.verifier_id || (myProfile && myProfile.is_admin));
+  return b.status === 'under_review' && ((myProfile && myProfile.is_admin) || ((c.verifier_id === c.approver_id || !c.verifier_id) && !vbHasV2(c) && !vbHasV3(c)));
 }
 
 // ---------- the chain of people (contract set-up, both forms) ----------
+function vbExpenseHeads(){ return [...new Set(vbContracts.map(c=> String(c.expense_head || '').trim()).filter(Boolean))].sort((a, b)=> a.localeCompare(b)); }
+function vbExpenseHeadHtml(c){
+  return '<div class="field"><label>Expense head <span style="text-transform:none; letter-spacing:0;">(optional: pick one already in use or type a new one)</span></label>'
+    + '<input type="text" id="vbc-exphead" list="vbc-exphead-list" maxlength="80" autocomplete="off" placeholder="e.g. Bus operation" value="' + pmEsc(c && c.expense_head || '') + '">'
+    + '<datalist id="vbc-exphead-list">' + vbExpenseHeads().map(h=> '<option value="' + pmEsc(h) + '"></option>').join('') + '</datalist></div>';
+}
 function vbChainFieldsHtml(c){
   const staff = pmStaff();
-  const skippable = { approver2:1, grn:1, booker:1, sappay:1 };
+  const skippable = { verifier2:1, verifier3:1, approver2:1, grn:1, booker:1, sappay:1 };
   const opts = (sel, skip)=> '<option value="">' + (skip ? '— skip this step —' : '— not assigned —') + '</option>' + staff.map(p=> '<option value="' + p.id + '"' + (p.id === sel ? ' selected' : '') + '>' + pmEsc(p.display_name) + '</option>').join('');
   const fld = s=> '<div class="field"><label>' + s.n + ' · ' + s.label + ' <span style="text-transform:none; letter-spacing:0;">(' + s.hint + ')</span></label><select id="vbc-' + s.id + '">' + opts(c && c[s.field], !!skippable[s.id]) + '</select></div>';
   const S = VB_CHAIN;
-  return '<div class="panel" style="margin:10px 0;"><div class="panel-title">Approval and payment chain <span class="count">7 steps</span></div>'
-    + '<div class="hint" style="font-size:11.5px; color:var(--faint); margin-bottom:8px;">Every bill travels through these steps in this order, each done by the person chosen here. A step set to “skip” is left out: with no Approver 2 (or the same person as Approver 1) one approval is enough. The Payer must be a different person from the Verifier and the Approvers. An admin can act at every step.</div>'
+  return '<div class="panel" style="margin:10px 0;"><div class="panel-title">Approval and payment chain <span class="count">9 steps</span></div>'
+    + '<div class="hint" style="font-size:11.5px; color:var(--faint); margin-bottom:8px;">Every bill travels through these steps in this order, each done by the person chosen here. A step set to “skip” is left out: with no Verifier 2 / Verifier 3 one verification is enough, and with no Approver 2 (or the same person as Approver 1) one approval is enough. The Payer must be a different person from the Verifiers and the Approvers. An admin can act at every step.</div>'
+    + (vbVerifiersReady() ? '' : '<div class="banner error" style="display:block; margin-bottom:8px;">Run <b>supabase-vendor-bills-verifiers.sql</b> in the Supabase SQL Editor to use Verifier 2 and Verifier 3.</div>')
     + (vbChainReady() ? '' : '<div class="banner error" style="display:block; margin-bottom:8px;">Run <b>supabase-vendor-bills-chain.sql</b> in the Supabase SQL Editor to use Approver 2, GRN, Accounts and SAP payment.</div>')
-    + '<div class="row2">' + fld(S[0]) + fld(S[1]) + '</div><div class="row2">' + fld(S[2]) + fld(S[3]) + '</div><div class="row2">' + fld(S[4]) + fld(S[5]) + '</div>' + fld(S[6]) + '</div>';
+    + '<div class="row2">' + fld(S[0]) + fld(S[1]) + '</div><div class="row2">' + fld(S[2]) + fld(S[3]) + '</div><div class="row2">' + fld(S[4]) + fld(S[5]) + '</div><div class="row2">' + fld(S[6]) + fld(S[7]) + '</div>' + fld(S[8]) + '</div>';
 }
 function vbChainCheck(val){
   const v = id=> val('vbc-' + id) || '', pay = v('payer');
-  if(pay && [v('verifier'), v('approver'), v('approver2')].indexOf(pay) >= 0) throw new Error('The payer must be a different person from the verifier and the approvers.');
+  if(pay && [v('verifier'), v('verifier2'), v('verifier3'), v('approver'), v('approver2')].indexOf(pay) >= 0) throw new Error('The payer must be a different person from the verifiers and the approvers.');
 }
 async function vbSaveChain(contractId, val){
-  const a = { p_contract_id:contractId, p_approver2:val('vbc-approver2') || null, p_grn:val('vbc-grn') || null, p_accounts:val('vbc-booker') || null, p_sappay:val('vbc-sappay') || null };
   const c0 = vbContract(contractId);
+  const miss = r=> r.error && (r.error.code === 'PGRST202' || /could not find the function|schema cache/i.test(r.error.message || ''));
+  const a = { p_contract_id:contractId, p_approver2:val('vbc-approver2') || null, p_grn:val('vbc-grn') || null, p_accounts:val('vbc-booker') || null, p_sappay:val('vbc-sappay') || null };
   const had = !!(c0 && (c0.approver2_id || c0.grn_user_id || c0.booker_id || c0.sap_payer_id));
-  if(!(a.p_approver2 || a.p_grn || a.p_accounts || a.p_sappay || had)) return;
-  const r = await db.rpc('vb_set_chain', a);
-  if(r.error){
-    if(r.error.code === 'PGRST202' || /could not find the function|schema cache/i.test(r.error.message || '')) throw new Error('Run supabase-vendor-bills-chain.sql in the Supabase SQL Editor first, then save again.');
-    throw r.error;
+  if(a.p_approver2 || a.p_grn || a.p_accounts || a.p_sappay || had){
+    const r = await db.rpc('vb_set_chain', a);
+    if(r.error){
+      if(miss(r)) throw new Error('Run supabase-vendor-bills-chain.sql in the Supabase SQL Editor first, then save again.');
+      throw r.error;
+    }
+  }
+  const v = { p_contract_id:contractId, p_verifier2:val('vbc-verifier2') || null, p_verifier3:val('vbc-verifier3') || null };
+  const hadV = !!(c0 && (c0.verifier2_id || c0.verifier3_id));
+  if(v.p_verifier2 || v.p_verifier3 || hadV){
+    const r = await db.rpc('vb_set_verifiers', v);
+    if(r.error){
+      if(miss(r)) throw new Error('Run supabase-vendor-bills-verifiers.sql in the Supabase SQL Editor first, then save again.');
+      throw r.error;
+    }
+  }
+  const eh = String(val('vbc-exphead') || '').trim();
+  if(eh !== String(c0 && c0.expense_head || '').trim()){
+    const r = await db.rpc('vb_set_expense_head', { p_contract_id:contractId, p_head:eh });
+    if(r.error){
+      if(miss(r)) throw new Error('Run supabase-vendor-bills-expense-head.sql in the Supabase SQL Editor first, then save again.');
+      throw r.error;
+    }
   }
 }
 
@@ -5032,7 +5187,10 @@ function vbProcHtml(b, c){
   const ps = vbProcStage(b);
   const row = (label, no, date, by, at)=> '<tr><td><b>' + label + '</b></td><td>' + (no ? pmEsc(no) : '<span class="pm-sub">—</span>') + '</td><td>' + (date ? fmtDate(date) : '') + '</td><td>' + (by ? pmEsc(pmWho(by)) + (at ? '<div class="pm-sub">' + pmEsc(fmtDateTime(at)) + '</div>' : '') : '') + '</td></tr>';
   const two = vbHasApprover2(c);
-  const rows = (b.appr1_by ? row(two ? 'Approver 1' : 'Approval', '', '', b.appr1_by, b.appr1_at) : '')
+  const rows = (b.ver1_by && (vbHasV2(c) || vbHasV3(c)) ? row('Verifier 1', '', '', b.ver1_by, b.ver1_at) : '')
+    + (b.ver2_by ? row('Verifier 2', '', '', b.ver2_by, b.ver2_at) : '')
+    + (b.ver3_by ? row('Verifier 3', '', '', b.ver3_by, b.ver3_at) : '')
+    + (b.appr1_by ? row(two ? 'Approver 1' : 'Approval', '', '', b.appr1_by, b.appr1_at) : '')
     + (two && b.status === 'approved' ? row('Approver 2', '', '', b.approved_by, b.approved_at) : '')
     + (c.grn_user_id || b.grn_no ? row('GRN', b.grn_no, b.grn_date, b.grn_by, b.grn_at) : '')
     + (c.booker_id || b.booking_no ? row('Booked in SAP', b.booking_no, b.booking_date, b.booked_by, b.booked_at) : '')
@@ -5121,7 +5279,7 @@ function vbMgmtTable(items, editable, canCertify){
 // read-only view of a submitted bill (the bidder after submission, and the company once the review is over): the fee / KM lines and the
 // monthly lines in ONE table, like the company's verification window, with the certified quantity / rate / amount and the remarks beside the bill
 function vbCombinedShowCert(items){          // are the company's certified figures shown beside the bill yet?
-  const done = ['verified', 'approved1', 'approved'].indexOf(vbCur.bill.status) >= 0;
+  const done = ['verified1', 'verified2', 'verified', 'approved1', 'approved'].indexOf(vbCur.bill.status) >= 0;
   return vbIsVendor() ? done : (done || items.some(l=> l.certified_amount != null));
 }
 function vbCombinedTitle(items){ return vbCombinedShowCert(items) ? 'The bill and the company\'s certification' : (vbIsVendor() ? 'Your bill' : 'The bill as submitted'); }
@@ -5216,7 +5374,7 @@ function vbCertLive(){
 // ---- documents ticked "Verified" by the reviewer (mandatory before the bill goes on to approval) ----
 function vbDocCheck(kind){ return (vbCur.docChecks || []).find(k=> k.kind === kind) || null; }
 function vbDocVerChip(kind){        // on page 2, for company staff
-  if(vbIsVendor() || ['under_review', 'verified', 'approved1', 'approved'].indexOf(vbCur.bill.status) < 0) return '';
+  if(vbIsVendor() || ['under_review', 'verified1', 'verified2', 'verified', 'approved1', 'approved'].indexOf(vbCur.bill.status) < 0) return '';
   const dd = vbDocs(vbCur.contract).find(d=> vbDocKind(d.code) === kind);
   if(!vbCur.files.some(f=> f.kind === kind) && !(dd && dd.required)) return '';      // nothing to verify
   const ck = vbDocCheck(kind);
@@ -5224,26 +5382,30 @@ function vbDocVerChip(kind){        // on page 2, for company staff
 }
 function vbDocVerifyHtml(){
   const { bill:b, contract:c, files } = vbCur;
-  if(vbIsVendor() || b.status !== 'under_review') return '';
-  const kinds = vbDocs(c).map(d=> ({ kind:vbDocKind(d.code), label:d.label, required:!!d.required }));
-  if(files.some(f=> f.kind === 'support')) kinds.push({ kind:'support', label:'Other supporting documents', required:false });
+  const cur = vbCurLevel(b), admin = !!(myProfile && myProfile.is_admin);
+  if(vbIsVendor() || !cur) return '';
+  const multi = vbHasV2(c) || vbHasV3(c);
+  const kinds = vbDocs(c).map(d=> ({ kind:vbDocKind(d.code), label:d.label, required:!!d.required, lvl:vbDocLevel(c, d) }));
+  if(files.some(f=> f.kind === 'support')) kinds.push({ kind:'support', label:'Other supporting documents', required:false, lvl:cur });
   const rows = kinds.filter(k=> k.required || files.some(f=> f.kind === k.kind)).map(k=> {
-    const fl = files.filter(f=> f.kind === k.kind), ck = vbDocCheck(k.kind);
-    return '<tr class="vb-dcrow" data-kind="' + pmEsc(k.kind) + '"><td><b>' + pmEsc(k.label) + '</b> ' + (k.required ? '<span class="pm-chip bad">Mandatory</span>' : '<span class="pm-chip">Optional</span>') + '</td>'
+    const fl = files.filter(f=> f.kind === k.kind), ck = vbDocCheck(k.kind), mine = admin || k.lvl === cur, can = fl.length > 0 && mine;
+    return '<tr class="vb-dcrow" data-kind="' + pmEsc(k.kind) + '"><td><b>' + pmEsc(k.label) + '</b> ' + (k.required ? '<span class="pm-chip bad">Mandatory</span>' : '<span class="pm-chip">Optional</span>')
+      + (multi && k.kind !== 'support' ? ' <span class="pm-chip' + (k.lvl === cur ? ' warn' : '') + '">Verifier ' + k.lvl + '</span>' : '') + '</td>'
       + '<td>' + (fl.length ? fl.map(f=> '<a href="#" data-vb-file="' + pmEsc(f.url) + '">📎 ' + pmEsc(f.file_name) + '</a>').join('<br>') : '<span class="pm-chip bad">No file attached</span>') + '</td>'
-      + '<td style="text-align:center;"><input type="checkbox" class="vb-dcheck" style="width:auto;"' + (ck && ck.verified ? ' checked' : '') + (fl.length ? '' : ' disabled') + ' title="Verified"></td>'
-      + '<td><input type="text" class="vb-dnote" placeholder="remark, e.g. challan month / amount" value="' + pmEsc(ck && ck.note || '') + '" style="width:100%;"' + (fl.length ? '' : ' disabled') + '></td>'
-      + '<td class="pm-sub vb-dstate">' + (ck && ck.verified ? '✓ ' + pmEsc(pmWho(ck.verified_by)) + ' · ' + pmEsc(fmtDateTime(ck.verified_at)) : '') + '</td></tr>';
+      + '<td style="text-align:center;"><input type="checkbox" class="vb-dcheck" style="width:auto;"' + (ck && ck.verified ? ' checked' : '') + (can ? '' : ' disabled') + ' title="Verified"></td>'
+      + '<td><input type="text" class="vb-dnote" placeholder="remark, e.g. challan month / amount" value="' + pmEsc(ck && ck.note || '') + '" style="width:100%;"' + (can ? '' : ' disabled') + '></td>'
+      + '<td class="pm-sub vb-dstate">' + (ck && ck.verified ? '✓ ' + pmEsc(pmWho(ck.verified_by)) + ' · ' + pmEsc(fmtDateTime(ck.verified_at)) : (mine ? '' : 'checked by Verifier ' + k.lvl)) + '</td></tr>';
   }).join('');
-  return '<div class="pm-section-title">Document verification <span class="pm-sub">· tick <b>Verified</b> against every mandatory document; the bill cannot be verified or approved until all are ticked</span></div>'
+  return '<div class="pm-section-title">Document verification <span class="pm-sub">· tick <b>Verified</b> against every mandatory document ' + (multi ? 'assigned to Verifier ' + cur : 'below') + '; the bill cannot move on until they are ticked</span></div>'
     + '<div class="table-wrap"><table class="vb-cmp"><thead><tr><th>Document</th><th>Files</th><th style="text-align:center;">Verified</th><th>Remark</th><th>Ticked by</th></tr></thead><tbody>' + rows + '</tbody></table></div>';
 }
-function vbMissingVerifications(){
-  if(!vbCur || vbCur.bill.status !== 'under_review') return [];
-  return vbDocs(vbCur.contract).filter(d=> d.required).filter(d=> { const ck = vbDocCheck(vbDocKind(d.code)); return !(ck && ck.verified); }).map(d=> d.label);
+function vbMissingVerifications(all){          // mandatory documents still to be ticked: those assigned to the verifier the bill is with (all of them for an approval straight from review)
+  const cur = vbCur ? vbCurLevel(vbCur.bill) : 0;
+  if(!cur) return [];
+  return vbDocs(vbCur.contract).filter(d=> d.required && (all || vbDocLevel(vbCur.contract, d) === cur)).filter(d=> { const ck = vbDocCheck(vbDocKind(d.code)); return !(ck && ck.verified); }).map(d=> d.label);
 }
-function vbRequireVerifications(){
-  const miss = vbMissingVerifications();
+function vbRequireVerifications(all){
+  const miss = vbMissingVerifications(all);
   if(miss.length){ vbShowPage('details'); throw new Error('Tick "Verified" against every mandatory document first: ' + miss.join(', ') + '.'); }
 }
 async function vbSaveDocCheck(tr){
@@ -5264,6 +5426,7 @@ async function vbSaveDocCheck(tr){
 function vbCertAndDedHtml(items, deds, canCertify){
   const { bill:b } = vbCur;
   let h = '';
+  if(!canCertify && vbCurLevel(b) > 1 && !vbIsVendor() && vbCan(vbCur.contract, vbTurnRoles(b.status))) h += vbDocVerifyHtml();      // Verifier 2 / 3 tick their own documents
   if(canCertify){
     h += vbDocVerifyHtml() + '<div class="pm-section-title">Company deductions <span class="pm-sub">(penalties, shortfalls … shown to the vendor with the reason)</span></div><div id="vb-ded-rows">'
       + deds.map(d=> vbDedRowHtml(d.description, d.rate, d.company_remark)).join('') + '</div><button type="button" class="btn small" data-vb-addded>+ Add a deduction</button>'
@@ -5285,11 +5448,12 @@ function vbRenderBill(){
   const vendorSide = vbIsVendor();
   const editable = vendorSide && (b.status === 'draft' || b.status === 'query');
   const reviewer = !vendorSide && vbCan(c, ['admin', 'verifier', 'approver']);
-  const canCertify = reviewer && (b.status === 'under_review' || b.status === 'verified');
+  const canCertify = !vendorSide && ['under_review', 'verified'].indexOf(b.status) >= 0 && vbCan(c, ['admin', 'verifier', 'approver']);      // Verifier 1 (and Approver 1) certify the amounts
+  const canVerifyHere = !vendorSide && (b.status === 'verified1' || b.status === 'verified2') && vbCan(c, vbTurnRoles(b.status));          // Verifier 2 / 3: see the certified table, tick their documents, verify or query
   const isPayer = !vendorSide && vbCan(c, ['admin', 'payer']);
   const ps = vbProcStage(b);
   const canDelete = vendorSide && b.status === 'draft' && !b.submitted_at;       // a draft that was never submitted, whatever the billing type
-  const showCert = !vendorSide || ['under_review', 'verified', 'approved1', 'approved', 'query'].indexOf(b.status) >= 0 && (Number(b.certified_taxable) !== Number(b.claimed_taxable) || Number(b.deductions) > 0 || b.status === 'approved');
+  const showCert = !vendorSide || ['under_review', 'verified', 'verified1', 'verified2', 'approved1', 'approved', 'query'].indexOf(b.status) >= 0 && (Number(b.certified_taxable) !== Number(b.claimed_taxable) || Number(b.deductions) > 0 || b.status === 'approved');
 
   document.getElementById('vbBillTitle').innerHTML = pmEsc(b.bill_no) + ' <span class="pm-sub">· ' + pmEsc(c.vendor_name) + ' · ' + pmEsc(c.depot_name || '') + ' · ' + vbMonth(b.period_month) + '</span> ' + vbStatusChip(b);
   const info = (l, v)=> '<div class="pm-info-row"><span>' + l + '</span><span>' + v + '</span></div>';
@@ -5359,8 +5523,9 @@ function vbRenderBill(){
     else acts = btn('comment', 'Send message');
   } else {
     if(b.status === 'submitted' && reviewer) acts = btn('start', 'Start review', 'primary') + btn('query', 'Raise query');
-    else if(canCertify) acts = btn('certify', '💾 Save amounts') + btn('query', 'Raise query') + (b.status === 'under_review' ? btn('verify', 'Verify', vbCanApproveNow(b, c) ? '' : 'primary') : '')
+    else if(canCertify) acts = btn('certify', '💾 Save amounts') + btn('query', 'Raise query') + (['under_review', 'verified1', 'verified2'].indexOf(b.status) >= 0 ? btn('verify', 'Verify', vbCanApproveNow(b, c) ? '' : 'primary') : '')
       + (vbCanApproveNow(b, c) ? btn('approve', vbApproveLabel(b, c), 'primary') : '');
+    else if(canVerifyHere) acts = btn('query', 'Raise query') + btn('verify', 'Verify', 'primary');
     else if(b.status === 'approved1' && vbCan(c, ['admin', 'approver2'])) acts = btn('query', 'Raise query') + btn('approve', vbApproveLabel(b, c), 'primary');
     else if(b.status === 'approved' && ps && ps !== 'grn' && ps !== 'done' && !(ps === 'payment' && Number(b.paid_amount) > 0) && vbCan(c, ['admin', vbProcDef(ps).role])) acts = btn('sendback', '↩ Send back one step');
     if(b.status !== 'draft') acts += btn('comment', 'Send message');
@@ -5561,10 +5726,11 @@ async function vbAct(act){
       vbRequireVerifications();
       await vbSaveCertification();
       const { error } = await db.rpc('vb_verify_bill', { p_bill_id:b.id, p_note:msg }); if(error) throw error;
-      done = 'Bill verified' + (vbCan(c, ['admin', 'approver']) ? '.' : '; it now goes to Approver 1.');
+      const nxt = b.status === 'under_review' ? (vbHasV2(c) ? 'Verifier 2' : vbHasV3(c) ? 'Verifier 3' : 'Approver 1') : (b.status === 'verified1' && vbHasV3(c) ? 'Verifier 3' : 'Approver 1');
+      done = 'Bill verified' + (nxt === 'Approver 1' && vbCan(c, ['admin', 'approver']) ? '.' : '; it now goes to ' + nxt + '.');
     }
     else if(act === 'approve'){
-      vbRequireVerifications();
+      vbRequireVerifications(true);
       await vbSaveCertification();
       const fin = vbApproveFinal(b, c), nx = fin ? vbProcDef(vbNextStage(c, null)) : null;
       const q = fin ? 'Approve this bill for payment? Net payable will be locked.' + (nx && nx.stage !== 'payment' ? '\n\nIt then goes to ' + vbGoesTo(c, nx) + '.' : '')
@@ -5769,6 +5935,8 @@ function attachBillsEvents(){
     if(e.target.closest('#vbRefreshBtn')){ vbMisError = ''; vbLoad().then(vbRenderStaff); return; }
     if(e.target.closest('#vbMisCsv')){ vbMisCsv(); return; }
     if(e.target.closest('#vbMisRetry')){ vbMisError = ''; vbRenderStaff(); return; }
+    const cfg = e.target.closest('[data-vb-cfg]'); if(cfg){ vbCfgFilter.cfg = vbCfgFilter.cfg === cfg.dataset.vbCfg ? '' : cfg.dataset.vbCfg; vbRenderStaff(); return; }
+    if(e.target.closest('#vbcfClear')){ vbCfgFilter = { cfg:'', status:'', q:'' }; vbRenderStaff(); return; }
     const kpi = e.target.closest('[data-vb-kpi]'); if(kpi){ vbFilter.kpi = vbFilter.kpi === kpi.dataset.vbKpi ? '' : kpi.dataset.vbKpi; vbRenderStaff(); return; }
     if(e.target.closest('#vbfClear')){ vbFilter = { kpi:'', status:'', vendor:'', q:'' }; vbRenderStaff(); return; }
     if(e.target.closest('[data-vb-addlegacy]')){ vbOpenLegacy(null); return; }
@@ -5780,8 +5948,10 @@ function attachBillsEvents(){
     if(e.target.id === 'vbfContract'){ vbFilter.vendor = e.target.value; vbRenderStaff(); }
     else if(e.target.id === 'vbfStatus'){ vbFilter.status = e.target.value; vbRenderStaff(); }
     else if(e.target.dataset && e.target.dataset.misF){ vbMisFilter[e.target.dataset.misF] = e.target.value; vbRenderStaff(); }
+    else if(e.target.id === 'vbcfStatus'){ vbCfgFilter.status = e.target.value; vbRenderStaff(); }
   });
   page.addEventListener('input', (e)=> {
+    if(e.target.id === 'vbcfQ'){ vbCfgFilter.q = e.target.value; const pos = e.target.selectionStart; vbRenderStaff(); const q = document.getElementById('vbcfQ'); if(q){ q.focus(); q.setSelectionRange(pos, pos); } return; }
     if(e.target.id === 'vbfQ'){ vbFilter.q = e.target.value; const pos = e.target.selectionStart; vbRenderStaff(); const q = document.getElementById('vbfQ'); if(q){ q.focus(); q.setSelectionRange(pos, pos); } }
   });
   document.getElementById('vbContractCloseBtn').addEventListener('click', ()=> { document.getElementById('vbContractOverlay').style.display = 'none'; });
@@ -8341,7 +8511,7 @@ function homeCollect(){
     if(asRev) mine.forEach(b=>{
       const c = vbContract(b.contract_id) || {};
       const dd = b.status === 'approved' && b.due_date ? pmDiff(b.due_date, pmToday()) : null;
-      const label = b.status === 'approved' ? ({ grn:'Update GRN', booking:'Book in SAP', sap_payment:'SAP payment', payment:'Record payment' }[vbProcStage(b)] || 'Open') : ({ submitted:'Start review', under_review:'Review', verified:'Approve', approved1:'Approve' }[b.status] || 'Open');
+      const label = b.status === 'approved' ? ({ grn:'Update GRN', booking:'Book in SAP', sap_payment:'SAP payment', payment:'Record payment' }[vbProcStage(b)] || 'Open') : ({ submitted:'Start review', under_review:'Review', verified1:'Verify', verified2:'Verify', verified:'Approve', approved1:'Approve' }[b.status] || 'Open');
       act.push({ mod:'bill', title:(c.vendor_name || 'Vendor') + ' — ' + vbMonth(b.period_month), sub:b.bill_no + ' · ' + (VB_STATUS[b.status] ? VB_STATUS[b.status].label : b.status) + (b.status === 'approved' ? ' · ' + vbRs(Number(b.net_payable) - Number(b.paid_amount)) + ' to pay' : ''),
         days:dd, score:(dd != null && dd < 0 ? 900 - dd : 380), open:'bill:' + b.id, actions:'<button class="btn small primary" data-home-open="bill:' + b.id + '">' + label + '</button>' });
     });
@@ -8574,6 +8744,9 @@ async function openTaskDetail(taskId){
   currentDetailTaskId = taskId;
 
   document.getElementById('taskDetailSlLabel').textContent = '#' + taskId;
+  document.getElementById('taskDetailCreated').innerHTML = t.created_by || t.created_at
+    ? 'Created by <b>' + pmEsc(t.created_by ? nameOf(t.created_by) : '—') + '</b>' + (t.created_at ? ' · ' + pmEsc(fmtDateTime(t.created_at)) : '')
+    : '';
   document.getElementById('td-project').value = t.project || '';
   document.getElementById('td-activity').value = t.activity || '';
   document.getElementById('td-customer').value = t.customer || '';
