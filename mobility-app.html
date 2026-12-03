@@ -286,6 +286,15 @@
 
   .charts-row{display:grid; grid-template-columns:1fr 1fr 1fr; gap:14px; margin-bottom:16px;}
   .chart-box{height:220px; position:relative;}
+  .td-cmp-wrap{overflow-x:auto;}
+  .td-cmp-wrap table{min-width:100%; border-collapse:collapse;}
+  .td-cmp-wrap th, .td-cmp-wrap td{padding:7px 10px; white-space:nowrap;}
+  .td-cmp-wrap td.n{text-align:right;}
+  .td-cmp-sec td{background:var(--panel-2); color:var(--accent); font-weight:700; letter-spacing:.04em; text-transform:uppercase; font-size:calc(11px * var(--fs));}
+  .td-cmp-sub{display:block; font-size:calc(11px * var(--fs)); color:var(--faint); font-weight:400;}
+  .td-cmp-lo{color:var(--ontrack); font-weight:700;}
+  .td-cmp-hi{color:var(--duesoon); font-weight:700;}
+  .td-cmp-tot td{font-weight:700; border-top:1px solid var(--border);}
   .td-bid-grid{display:grid; grid-template-columns:repeat(auto-fill,minmax(min(380px,100%),1fr)); gap:14px; margin-bottom:16px;}
   .td-bid-card{cursor:pointer;}
   .td-bid-head{display:flex; justify-content:space-between; align-items:flex-start; gap:10px; margin-bottom:8px;}
@@ -1405,6 +1414,8 @@ th.ts-h:hover{ color:var(--accent); }
       <div class="footer-note" id="tendersCountLine"></div>
       <div class="panel-title" style="margin:18px 0 10px;">Bid prices by depot <span style="text-transform:none; letter-spacing:0; font-weight:400;">(₹/KM incl. GST · submitted bids · follows the filters above)</span></div>
       <div id="tenderBidCards" class="td-bid-grid"></div>
+      <div class="panel-title" style="margin:18px 0 10px;">One bidder across locations <span style="text-transform:none; letter-spacing:0; font-weight:400;">(complete breakup of the bidder's bids, depot by depot · follows the filters above)</span></div>
+      <div id="tenderBidderCompare" class="panel"></div>
     </div>
 
     <!-- ---------- PROJECTS VIEW (Pre-Operation charter) ---------- -->
@@ -1702,11 +1713,12 @@ th.ts-h:hover{ color:var(--accent); }
 <div id="vbNewBillOverlay" class="modal-overlay" style="display:none;">
   <div class="modal-box" style="max-width:420px;">
     <div class="modal-header">
-      <div class="panel-title" style="border:none; margin:0; padding:0;">New bill</div>
+      <div class="panel-title" id="vbNewBillTitle" style="border:none; margin:0; padding:0;">New bill</div>
       <button class="btn small" id="vbNewBillCloseBtn">✕ Close</button>
     </div>
     <div id="vbNewBillBanner" class="banner"></div>
     <div class="field"><label id="vbNewBillText">Which month is this bill for?</label><select id="vbNewBillSelect"></select></div>
+    <div class="pm-sub" id="vbNewBillNote" style="display:none; margin-bottom:12px;">Only months you billed with “Management fee bill will be submitted separately” are listed, and only until their management fee bill has been raised. It carries the final KM and its own invoice; the manpower lines are already on the monthly bill.</div>
     <button class="btn primary" id="vbNewBillCreateBtn" style="width:100%; justify-content:center; padding:11px;">Start the bill</button>
   </div>
 </div>
@@ -2525,6 +2537,7 @@ th.ts-h:hover{ color:var(--accent); }
         <input type="hidden" id="nt-t-total-buses"><input type="hidden" id="nt-t-total-km">
 
         <div class="field"><label>Availability Factor % <span style="text-transform:none; letter-spacing:0;">(fleet uptime, alongside assured KM)</span></label><input type="number" step="0.01" id="nt-t-availability"></div>
+        <div class="field"><label>Number of Depots <span style="text-transform:none; letter-spacing:0;">(depots covered by this tender)</span></label><input type="number" min="1" step="1" id="nt-t-depot-count"></div>
 
         <div class="field"><label>Scope of Work</label><textarea id="nt-t-scope" required></textarea></div>
         <div class="field"><label>Terms</label><textarea id="nt-t-terms" required></textarea></div>
@@ -2624,6 +2637,7 @@ th.ts-h:hover{ color:var(--accent); }
                 <button type="button" class="btn small" id="td-bus-mix-add">+ Add model row</button>
               </div>
               <div class="field"><label>Availability Factor %</label><input type="number" step="0.01" id="td-t-availability"></div>
+              <div class="field"><label>Number of Depots</label><input type="number" min="1" step="1" id="td-t-depot-count"></div>
             </div>
             <input type="hidden" id="td-t-total-buses"><input type="hidden" id="td-t-total-km">
             <div class="row2">
@@ -3597,7 +3611,7 @@ function populateDetailWhoReviewerSelects(){
 let vbAvailable = true;
 let vbContracts = [], vbBills = [];
 let vbTab = 'bills';                              // staff page: 'bills' | 'contracts'
-let vbFilter = { kpi:'', status:'', vendor:'', q:'' };
+let vbFilter = { kpi:'', status:'', vendor:'', q:'', kind:'' };
 let vbCur = null;                                 // the bill open in the window: { bill, contract, lines, messages, events, files, payments }
 let vbDraft = null;                               // vendor's unsaved edits while the window is open: { km:{model:km}, extra:[...] }
 let vbPendingUploads = [];                        // files chosen but not yet uploaded: [{file, kind}]
@@ -3766,6 +3780,60 @@ function vbRolesOf(c){
 }
 function vbCan(c, roles){ const r = vbRolesOf(c); return roles.some(x=> r.indexOf(x) >= 0); }
 function vbStaffHasRole(){ return vbContracts.some(c=> vbRolesOf(c).some(r=> r !== 'vendor')); }
+
+// ---------- the management fee bill: a second bill of the same month, raised after a monthly bill was submitted with the tick "management fee bill will be submitted separately" ----------
+const VB_FEE_REMIND_DAYS = 30;
+function vbIsFee(b){ return !!(b && b.bill_kind === 'mgmt_fee'); }
+function vbSameMonth(a, b){ return a.contract_id === b.contract_id && String(a.period_month).slice(0, 7) === String(b.period_month).slice(0, 7); }
+function vbFeeOf(m){ const l = vbBills.filter(x=> vbIsFee(x) && vbSameMonth(x, m)); return l.find(x=> x.status !== 'rejected') || l[0] || null; }
+function vbParentOf(f){ return vbBills.find(x=> x.id === f.parent_bill_id) || vbBills.find(x=> !vbIsFee(x) && vbSameMonth(x, f) && x.status !== 'rejected') || null; }
+// a monthly bill that went in with the fee to follow, while the management fee bill has not been submitted yet
+function vbFeePending(m){
+  if(!m || vbIsFee(m) || !m.mgmt_fee_separate || m.status === 'draft' || m.status === 'rejected') return false;
+  const f = vbFeeOf(m);
+  return !f || f.status === 'draft';
+}
+function vbFeeDays(iso){ const d = new Date(String(iso).slice(0, 7) + '-01T00:00:00Z'); return Math.floor((Date.now() - Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1)) / 86400000); }       // days since the month ended
+function vbKindChip(b){ return vbIsFee(b) ? '<span class="pm-chip warn">Management fee bill</span>' : '<span class="pm-chip">Monthly bill</span>'; }
+function vbFeePendChip(m){
+  if(!vbFeePending(m)) return '';
+  if(vbFeeOf(m)) return ' <span class="pm-chip">Fee bill in draft</span>';
+  const d = vbFeeDays(m.period_month);
+  return ' <span class="pm-chip ' + (d > VB_FEE_REMIND_DAYS ? 'bad' : 'warn') + '" title="The monthly bill was submitted with the management fee to follow">Fee bill pending' + (d > 0 ? ' · ' + d + 'd' : '') + '</span>';
+}
+// under the bill number in the lists: what kind of bill it is and the bill it goes with
+function vbKindLine(b){
+  if(vbIsFee(b)){ const p = vbParentOf(b); return '<div style="margin-top:3px;">' + vbKindChip(b) + (p ? ' <span class="pm-sub">· monthly bill ' + pmEsc(p.bill_no) + '</span>' : '') + '</div>'; }
+  if(b.mgmt_fee_separate && b.status !== 'draft'){ const f = vbFeeOf(b); return '<div style="margin-top:3px;">' + vbKindChip(b) + (f && f.status !== 'draft' ? ' <span class="pm-sub">· fee bill ' + pmEsc(f.bill_no) + '</span>' : vbFeePendChip(b)) + '</div>'; }
+  return '';
+}
+// vendor: the alert on the contract card
+function vbFeeAlertsHtml(mine){
+  return mine.filter(vbFeePending).map(b=> {
+    const f = vbFeeOf(b), d = vbFeeDays(b.period_month), late = !f && d > VB_FEE_REMIND_DAYS;
+    return '<div class="banner ' + (late ? 'error' : 'warn') + '" style="display:block; margin:8px 0;"><b>' + (f ? 'Management fee bill for ' + vbMonth(b.period_month) + ' is in draft.' : 'Management fee bill pending for ' + vbMonth(b.period_month) + '.') + '</b> '
+      + (f ? 'Open it from the list below, then submit it.' : 'The monthly bill was submitted on ' + (b.submitted_at ? fmtDate(b.submitted_at) : '—') + ' with the management fee to follow.' + (late ? ' It is ' + d + ' days since the month ended; please raise it as soon as the KM are final.' : ' Raise it once the KM are final.')) + '</div>';
+  }).join('');
+}
+// inside the bill window: the link between the monthly bill and its management fee bill (both sides)
+function vbRelatedHtml(b){
+  let mon = null, fee = null;
+  if(vbIsFee(b)){ fee = b; mon = vbParentOf(b); }
+  else if(b.mgmt_fee_separate && b.status !== 'draft'){ mon = b; fee = vbFeeOf(b); }
+  else return '';
+  const vendor = vbIsVendor(), tot = x=> Number(x.claimed_taxable) + Number(x.claimed_gst);
+  const link = x=> x.id === b.id ? pmEsc(x.bill_no) + ' <span class="pm-sub">(this bill)</span>' : '<a href="#" data-vb-goto="' + x.id + '" style="color:var(--accent); text-decoration:underline; font-weight:600;">' + pmEsc(x.bill_no) + '</a>';
+  if(vbIsFee(b)){
+    return '<div class="banner" style="display:block; margin-top:10px;"><b>Management fee bill for ' + vbMonth(b.period_month) + '.</b> '
+      + (mon ? 'Manpower and other lines are on the monthly bill ' + link(mon) + ' (' + vbStatusChip(mon) + ' · ' + vbRs(tot(mon)) + '). Month total with this bill <b>' + vbRs(tot(mon) + tot(b)) + '</b>. ' + (vendor ? 'You submitted that bill with the management fee to follow.' : 'The vendor declared 0 KM on the monthly bill.') : 'It goes with the monthly bill of the same month.') + '</div>';
+  }
+  const row = (x, part)=> '<tr><td style="font-family:\'IBM Plex Mono\',monospace; font-size:12px;">' + link(x) + '</td><td>' + part + '</td><td style="text-align:right;">' + vbRs(tot(x)) + '</td><td>' + vbStatusChip(x) + '</td></tr>';
+  return '<div class="panel" style="margin-top:10px; background:var(--panel-2);"><div class="panel-title">' + vbMonth(b.period_month) + ' — related bills</div><div class="table-wrap"><table><thead><tr><th>Bill</th><th>Part of the month</th><th style="text-align:right;">Claimed</th><th>Where it is</th></tr></thead><tbody>'
+    + row(mon, 'Manpower and other monthly lines · management fee billed separately')
+    + (fee ? row(fee, 'Management fee on the final KM') : '<tr><td class="pm-sub">—</td><td>Management fee on the final KM</td><td style="text-align:right;">—</td><td>' + (vbFeePendChip(mon) || '<span class="pm-chip">Not raised yet</span>') + '</td></tr>')
+    + '</tbody></table></div><div class="pm-sub" style="margin-top:6px;">Each bill is verified, approved and paid on its own. '
+    + (vendor ? 'Raise the management fee bill from My Bills (+ New management fee bill) once the KM are final.' : 'If the fee bill is not raised within ' + VB_FEE_REMIND_DAYS + ' days of the month end, this month is flagged in red in the dashboard and the MIS.') + '</div></div>';
+}
 
 function vbStatusChip(b){
   if(b.status === 'approved'){
@@ -3971,10 +4039,11 @@ function vbThreadHtml(){
 }
 
 // the documents the admin requires from the vendor with every bill (set per contract); the invoice is always required
-function vbDocs(c){
+function vbDocs(c, b){
   const list = (c && Array.isArray(c.required_docs) ? c.required_docs : []).filter(d=> d && d.code && d.label);
   if(!list.some(d=> d.code === 'invoice')) list.unshift({ code:'invoice', label:'Invoice', required:true, hint:'' });
-  return list.map(d=> d.code === 'invoice' ? Object.assign({}, d, { required:true }) : d);
+  const all = list.map(d=> d.code === 'invoice' ? Object.assign({}, d, { required:true }) : d);
+  return vbIsFee(b) ? all.filter(d=> d.code === 'invoice' || d.code === 'gst_proof') : all;      // the manpower documents belong to the monthly bill
 }
 function vbDocKind(code){ return code === 'invoice' ? 'invoice' : 'doc:' + code; }
 // which verifier checks a document: the level set on the contract (default: invoice and GST proof -> Verifier 2, the rest -> Verifier 1);
@@ -4000,7 +4069,7 @@ function vbFileLineHtml(f, removable){
 // one box per document the admin asked for, then "other documents"
 function vbDocsHtml(editable){
   const { contract:c, files } = vbCur;
-  const docs = vbDocs(c);
+  const docs = vbDocs(c, vbCur.bill);
   const shown = new Set();
   const box = (kind, label, required, hint, extra)=> {
     shown.add(kind);
@@ -4024,7 +4093,7 @@ function vbSlotHtml(kind){
 // mandatory documents with nothing attached yet (uploaded, or chosen and waiting to be uploaded)
 function vbMissingDocs(){
   if(!vbCur) return [];
-  return vbDocs(vbCur.contract).filter(d=> d.required).filter(d=> {
+  return vbDocs(vbCur.contract, vbCur.bill).filter(d=> d.required).filter(d=> {
     const kind = vbDocKind(d.code);
     return !vbCur.files.some(f=> f.kind === kind && f.url) && !vbPendingUploads.some(u=> u.kind === kind);
   }).map(d=> d.label);
@@ -4326,7 +4395,7 @@ function vbMisBuild(){
     const fl = vbMisFleet(c), rt = vbMisRate(c, fl), dr = vbMisDriver(c, fl, rt);
     const bills = vbBills.filter(b=> b.contract_id === c.id && b.status !== 'draft' && b.status !== 'rejected');
     const inP = bills.filter(vbMisPeriodOk);
-    const bl = { count:inP.length, billed:0, inProc:0, approved:0, paid:0, outstanding:0, overdue:0, queries:0, km:0, kmTaxable:0, kmBills:0, subApp:[], appPay:[], paidN:0, onTime:0 };
+    const bl = { feeBills:inP.filter(vbIsFee).length, feePendMonths:bills.filter(vbFeePending).map(b=> String(b.period_month).slice(0, 10)).sort(), count:inP.length, billed:0, inProc:0, approved:0, paid:0, outstanding:0, overdue:0, queries:0, km:0, kmTaxable:0, kmBills:0, subApp:[], appPay:[], paidN:0, onTime:0 };
     inP.forEach(b=>{
       const claimed = Number(b.claimed_taxable) || 0, net = Number(b.net_payable) || 0, paid = Number(b.paid_amount) || 0, isApp = b.status === 'approved';
       bl.billed += claimed;
@@ -4346,7 +4415,10 @@ function vbMisBuild(){
       }
       if(Array.isArray(b.km_input) && b.km_input.length){
         const km = b.km_input.reduce((n, k)=> n + (Number(k.km) || 0), 0);
-        if(km > 0){ bl.km += km; bl.kmBills++; bl.kmTaxable += (isApp && b.certified_taxable != null) ? Number(b.certified_taxable) : claimed; }
+        if(km > 0){
+          bl.km += km; bl.kmBills++; bl.kmTaxable += (isApp && b.certified_taxable != null) ? Number(b.certified_taxable) : claimed;
+          if(vbIsFee(b)){ const par = vbParentOf(b); if(par && par.status !== 'draft' && par.status !== 'rejected') bl.kmTaxable += (par.status === 'approved' && par.certified_taxable != null) ? Number(par.certified_taxable) : (Number(par.claimed_taxable) || 0); }       // the month's all-in amount: monthly bill + management fee bill
+        }
       }
     });
     bl.actualRate = bl.km > 0 ? bl.kmTaxable / bl.km : null;
@@ -4361,7 +4433,7 @@ function vbMisBuild(){
       }
     }
     const endIn = c.end_date ? (new Date(String(c.end_date).slice(0, 10)) - new Date(today)) / 86400000 : null;
-    return { c, fl, rt, dr, bl, act, missing:vbMisMissing(c, bills), endIn };
+    return { c, fl, rt, dr, bl, act, missing:vbMisMissing(c, bills.filter(b=> !vbIsFee(b))), endIn };
   });
   const ops = {};
   rows.forEach(r=>{
@@ -4412,21 +4484,23 @@ function misSpecs(m){
     { t:'Value / month (excl. GST)', r:1, v:r=> r.rt.monthly, f:misC }, { t:'Credit days', r:1, v:r=> r.c.credit_days, f:misN }, { t:'TDS %', r:1, v:r=> Number(r.c.tds_rate) || 0, f:x=> misN(x) + '%' },
     { t:'Billing from', v:r=> r.c.start_date ? fmtDate(r.c.start_date) : '' },
     { t:'Ends', v:r=> r.c.end_date ? fmtDate(r.c.end_date) : 'Ongoing', h:r=> { const e = r.c.end_date ? fmtDate(r.c.end_date) : 'Ongoing'; return r.endIn != null && r.endIn < 0 && r.c.status === 'active' ? e + ' ' + chip('ended', 'bad') : r.endIn != null && r.endIn <= 90 ? e + ' ' + chip(Math.round(r.endIn) + ' d', 'warn') : e; } },
-    { t:'Billed ₹/KM (actual)', r:1, v:r=> r.bl.actualRate, f:misR }, { t:'KM run vs assured', r:1, v:r=> r.bl.kmUtil, f:misP }, { t:'Bills', r:1, v:r=> r.bl.count, f:misN },
+    { t:'Billed ₹/KM (actual)', r:1, v:r=> r.bl.actualRate, f:misR }, { t:'KM run vs assured', r:1, v:r=> r.bl.kmUtil, f:misP }, { t:'Bills', r:1, v:r=> r.bl.count, f:misN }, { t:'Fee bills', r:1, v:r=> r.bl.feeBills, f:x=> x ? misN(x) : '—' },
+    { t:'Fee bill pending', v:r=> r.bl.feePendMonths.map(vbMonth).join(', '), h:r=> r.bl.feePendMonths.length ? chip(r.bl.feePendMonths.length + ' · ' + vbMonth(r.bl.feePendMonths[0]), Math.max(...r.bl.feePendMonths.map(vbFeeDays)) > VB_FEE_REMIND_DAYS ? 'bad' : 'warn', 'Billed with 0 KM; the management fee bill has not been raised: ' + r.bl.feePendMonths.map(vbMonth).join(', ')) : '—' },
     { t:'Months with no bill', r:1, v:r=> r.missing.length, h:r=> r.missing.length ? chip(r.missing.length, 'bad', r.missing.map(vbMonth).join(', ')) : chip('0', 'ok') },
     { t:'Status', v:r=> r.c.status } ] };
   const hmap = {};
   m.rows.forEach(r=> {
-    const k = String(r.c.expense_head || '').trim() || '(not set)', h = hmap[k] = hmap[k] || { name:k, n:0, buses:0, monthly:0, billed:0, approved:0, paid:0, outstanding:0, overdue:0 };
-    h.n++; h.buses += r.fl.buses; h.monthly += r.rt.monthly || 0;
+    const k = String(r.c.expense_head || '').trim() || '(not set)', h = hmap[k] = hmap[k] || { name:k, n:0, buses:0, monthly:0, mb:0, fb:0, fp:0, billed:0, approved:0, paid:0, outstanding:0, overdue:0 };
+    h.n++; h.buses += r.fl.buses; h.monthly += r.rt.monthly || 0; h.fb += r.bl.feeBills; h.mb += r.bl.count - r.bl.feeBills; h.fp += r.bl.feePendMonths.length;
     ['billed', 'approved', 'paid', 'outstanding', 'overdue'].forEach(x=> { h[x] += r.bl[x]; });
   });
   const hdRows = Object.values(hmap).sort((a, b)=> (a.name === '(not set)') - (b.name === '(not set)') || b.monthly - a.monthly || a.name.localeCompare(b.name));
   const hd = { title:'Expense head-wise summary', rows:hdRows, cols:[
     { t:'Expense head', v:h=> h.name }, { t:'Contracts', r:1, v:h=> h.n, f:misN }, { t:'Buses', r:1, v:h=> h.buses, f:misN }, { t:'Contract value / month (excl. GST)', r:1, v:h=> h.monthly || null, f:misC },
-    { t:'Billed (taxable)', r:1, v:h=> h.billed, f:misC }, { t:'Approved (net payable)', r:1, v:h=> h.approved, f:misC }, { t:'Paid', r:1, v:h=> h.paid, f:misC },
-    { t:'Outstanding', r:1, v:h=> h.outstanding, f:misC }, { t:'Overdue', r:1, v:h=> h.overdue, h:h=> h.overdue > 0.005 ? chip(misC(h.overdue), 'bad') : '—' } ],
-    foot:['Total', misN(t.n), misN(t.buses), misC(t.monthly || null), misC(t.billed), misC(t.approved), misC(t.paid), misC(t.outstanding), misC(t.overdue)] };
+    { t:'Monthly bills', r:1, v:h=> h.mb, f:misN }, { t:'Fee bills', r:1, v:h=> h.fb, f:x=> x ? misN(x) : '—' }, { t:'Billed (taxable)', r:1, v:h=> h.billed, f:misC }, { t:'Approved (net payable)', r:1, v:h=> h.approved, f:misC }, { t:'Paid', r:1, v:h=> h.paid, f:misC },
+    { t:'Outstanding', r:1, v:h=> h.outstanding, f:misC }, { t:'Overdue', r:1, v:h=> h.overdue, h:h=> h.overdue > 0.005 ? chip(misC(h.overdue), 'bad') : '—' },
+    { t:'Fee bills pending', r:1, v:h=> h.fp, h:h=> h.fp ? chip(h.fp, 'warn') : '—' } ],
+    foot:['Total', misN(t.n), misN(t.buses), misC(t.monthly || null), misN(hdRows.reduce((n, h)=> n + h.mb, 0)), misN(hdRows.reduce((n, h)=> n + h.fb, 0)), misC(t.billed), misC(t.approved), misC(t.paid), misC(t.outstanding), misC(t.overdue), misN(hdRows.reduce((n, h)=> n + h.fp, 0))] };
   const dRows = m.rows.filter(r=> r.dr);
   const dv = { title:'Depot-wise driver cost (management-fee contracts)', rows:dRows, empty:'No management-fee contract with a Drivers line in the current filters.', cols:[
     { t:'Operator', v:r=> r.c.vendor_name }, { t:'Depot', v:r=> r.c.depot_name }, { t:'Buses', r:1, v:r=> r.fl.buses, f:misN },
@@ -4455,6 +4529,7 @@ function vbRenderMis(box){
     + (heads.length ? sel('head', 'Expense head', [['', 'All expense heads']].concat(heads.map(h=> [h, h])).concat([['__none', '(not set)']])) : '')
     + sel('status', 'Contract status', [['active', 'Active'], ['closed', 'Closed'], ['', 'All']]) + sel('period', 'Billing period (for amounts)', [['all', 'All time'], ['fy', 'This financial year'], ['6m', 'Last 6 months'], ['3m', 'Last 3 months']])
     + '<button type="button" class="btn small" id="vbMisCsv" style="margin-left:auto;">⬇ Download CSV</button></div></div>';
+  const feeM = m.rows.flatMap(r=> r.bl.feePendMonths).sort();
   const wRate = t.kmRated > 0 ? t.monthly / t.kmRated : null, wRateIncl = t.kmRated > 0 ? t.monthlyIncl / t.kmRated : null;
   const cards = [
     ['total', 'Contracts', t.n, t.ops + ' operator' + (t.ops === 1 ? '' : 's') + ' · ' + t.depots + ' depot' + (t.depots === 1 ? '' : 's')],
@@ -4467,6 +4542,7 @@ function vbRenderMis(box){
     ['overdue', 'Overdue', misC(t.overdue), 'past the payment due date'],
     ['ontrack', 'Paid', misC(t.paid), periodLabel],
     ['duesoon', 'Months with no bill', t.missing, 'since billing start'],
+    ['duesoon', 'Management fee pending', feeM.length + ' month' + (feeM.length === 1 ? '' : 's'), feeM.length ? 'billed with 0 KM, fee bill not raised · oldest ' + vbMonth(feeM[0]) : 'none pending'],
     ['closed', 'Ending in 90 days', t.expiring, 'contracts']
   ];
   const kpis = '<div class="kpi-row" style="grid-template-columns:repeat(auto-fit,minmax(165px,1fr));">' + cards.map(c=> '<div class="kpi ' + c[0] + '"><div class="kpi-label">' + c[1] + '</div><div class="kpi-value" style="font-size:calc(22px * var(--fs));">' + c[2] + '</div><div class="kpi-sub">' + c[3] + '</div></div>').join('') + '</div>';
@@ -4482,7 +4558,7 @@ function vbRenderMis(box){
     + sec(sp.opA, 'Average ₹/KM is weighted by assured KM. Management-fee contracts are converted: (monthly manpower and cost lines + management fee on the assured KM) ÷ assured KM per month. Contracts without fleet details are left out of the averages.')
     + sec(sp.opB, 'Amounts are for the billing period selected above. Overdue = approved bills past their due date and not fully paid. "Months with no bill" counts months since billing start with no submitted bill.')
     + (heads.length ? sec(sp.hd, 'Contracts grouped by the expense head set on each contract. Amounts are for the billing period selected above.') : '')
-    + sec(sp.ct, 'Billed ₹/KM (actual) = taxable amount of the bills in the period ÷ KM run entered on them (all-in for management-fee bills). KM run vs assured = KM run ÷ assured KM for the same months.')
+    + sec(sp.ct, 'Billed ₹/KM (actual) = taxable amount of the bills in the period ÷ KM run entered on them (all-in for management-fee bills). KM run vs assured = KM run ÷ assured KM for the same months. When the management fee is billed separately, the taxable of the fee bill is added to the monthly bill of the same month; a month whose fee bill is pending stays out of both figures.')
     + sec(sp.dv, 'Contract cost is the Drivers line of the contract standard (drivers × rate). "Billed" is the certified Drivers line of the last submitted bill; red above +5%, amber below −5% of the contract.')
     + sec(sp.fleet);
   // ----- charts -----
@@ -4526,6 +4602,14 @@ function vbMisCsv(){
     s.rows.forEach(x=> out.push(s.cols.map(c=> { const v = c.v ? c.v(x) : ''; return esc(typeof v === 'number' ? Math.round(v * 100) / 100 : v); }).join(',')));
     out.push('');
   });
+  out.push(esc('Bills (with bill type and linked bill)'));
+  out.push(['Bill no.', 'Bill type', 'Linked bill', 'Operator', 'Depot', 'Month', 'Invoice no.', 'Claimed (taxable)', 'Net payable', 'Status'].map(esc).join(','));
+  const csvIds = new Set(vbMisLast.rows.map(r=> r.c.id));
+  vbBills.filter(b=> csvIds.has(b.contract_id) && b.status !== 'draft').forEach(b=> {
+    const c = vbContract(b.contract_id) || {}, other = vbIsFee(b) ? vbParentOf(b) : (b.mgmt_fee_separate ? vbFeeOf(b) : null);
+    out.push([b.bill_no, vbIsFee(b) ? 'Management fee' : 'Monthly', other ? other.bill_no : '', c.vendor_name, c.depot_name, vbMonth(b.period_month), b.invoice_number || '', Math.round((Number(b.claimed_taxable) || 0) * 100) / 100, Math.round((Number(b.net_payable) || 0) * 100) / 100, (VB_STATUS[b.status] || {}).label || b.status].map(esc).join(','));
+  });
+  out.push('');
   const a = document.createElement('a');
   a.href = URL.createObjectURL(new Blob(['﻿' + out.join('\r\n')], { type:'text/csv;charset=utf-8' }));
   a.download = 'Vendor-MIS-' + vbToday() + '.csv';
@@ -4563,15 +4647,17 @@ function vbRenderStaff(){
     proc: live.filter(inProc).length,
     unpaid: live.filter(atPay).length,
     overdue: live.filter(b=> b.status === 'approved' && b.pay_status !== 'paid' && b.due_date && b.due_date < today).length,
-    paid: live.filter(b=> b.status === 'approved' && b.pay_status === 'paid').length
+    paid: live.filter(b=> b.status === 'approved' && b.pay_status === 'paid').length,
+    feepend: live.filter(vbFeePending).length
   };
   const owed = list=> list.reduce((n, b)=> n + Number(b.net_payable) - Number(b.paid_amount), 0);
   const payable = owed(live.filter(atPay)), inProcAmt = owed(live.filter(inProc));
   const procBy = st=> live.filter(b=> b.status === 'approved' && vbProcStage(b) === st).length;
   const cards = [['me', 'Needs my action', cnt.me, 'accent'], ['submitted', 'Awaiting review', cnt.submitted, 'duesoon'], ['review', 'Under review', cnt.review, 'pending'], ...(cnt.verified1 || vbFilter.kpi === 'verified1' ? [['verified1', 'Awaiting Verifier 2', cnt.verified1, 'pending']] : []), ...(cnt.verified2 || vbFilter.kpi === 'verified2' ? [['verified2', 'Awaiting Verifier 3', cnt.verified2, 'pending']] : []), ['query', 'Query with vendor', cnt.query, 'overdue'],
-    ['verified', 'Awaiting Approver 1', cnt.verified, 'pending'], ['approved1', 'Awaiting Approver 2', cnt.approved1, 'pending'], ['proc', 'GRN / SAP stages', cnt.proc, 'duesoon'], ['unpaid', 'Payment pending', cnt.unpaid, 'duesoon'], ['overdue', 'Payment overdue', cnt.overdue, 'overdue'], ['paid', 'Paid', cnt.paid, 'ontrack']];
+    ['verified', 'Awaiting Approver 1', cnt.verified, 'pending'], ['approved1', 'Awaiting Approver 2', cnt.approved1, 'pending'], ['proc', 'GRN / SAP stages', cnt.proc, 'duesoon'], ['unpaid', 'Payment pending', cnt.unpaid, 'duesoon'], ['overdue', 'Payment overdue', cnt.overdue, 'overdue'], ['paid', 'Paid', cnt.paid, 'ontrack'], ...(cnt.feepend || vbFilter.kpi === 'feepend' ? [['feepend', 'Fee bill pending', cnt.feepend, 'duesoon']] : [])];
   const kpiHtml = '<div class="kpi-row" style="grid-template-columns:repeat(auto-fit,minmax(140px,1fr));">' + cards.map(c=>
     '<div class="kpi ' + (c[3] === 'accent' ? 'total' : c[3]) + (vbFilter.kpi === c[0] ? ' vb-kpi-on' : '') + '" data-vb-kpi="' + c[0] + '" style="cursor:pointer;"><div class="kpi-label">' + c[1] + '</div><div class="kpi-value">' + c[2] + '</div>'
+    + (c[0] === 'feepend' ? '<div class="kpi-sub">months billed with 0 KM</div>' : '')
     + (c[0] === 'unpaid' ? '<div class="kpi-sub">' + vbRs(payable) + ' to pay</div>' : '')
     + (c[0] === 'proc' ? '<div class="kpi-sub">GRN ' + procBy('grn') + ' · Booking ' + procBy('booking') + ' · SAP pay ' + procBy('sap_payment') + (inProcAmt ? ' · ' + vbRs(inProcAmt) : '') + '</div>' : '') + '</div>').join('') + '</div>';
 
@@ -4589,6 +4675,10 @@ function vbRenderStaff(){
     if(vbFilter.kpi === 'unpaid' && !atPay(b)) return false;
     if(vbFilter.kpi === 'overdue' && !(b.status === 'approved' && b.pay_status !== 'paid' && b.due_date && b.due_date < today)) return false;
     if(vbFilter.kpi === 'paid' && !(b.status === 'approved' && b.pay_status === 'paid')) return false;
+    if(vbFilter.kpi === 'feepend' && !vbFeePending(b)) return false;
+    if(vbFilter.kind === 'monthly' && vbIsFee(b)) return false;
+    if(vbFilter.kind === 'fee' && !vbIsFee(b)) return false;
+    if(vbFilter.kind === 'feepend' && !vbFeePending(b)) return false;
     if(vbFilter.vendor && String(b.contract_id) !== vbFilter.vendor) return false;
     if(vbFilter.status && b.status !== vbFilter.status) return false;
     if(vbFilter.q){
@@ -4608,7 +4698,7 @@ function vbRenderStaff(){
       const dueTxt = b.status === 'approved' && b.pay_status !== 'paid' && b.due_date ? 'due ' + fmtDate(b.due_date) : (b.status === 'approved' ? '' : age != null ? age + 'd since submitted' : '');
       return '<tr data-vb-open="' + b.id + '" style="cursor:pointer;">'
         + '<td style="font-family:\'IBM Plex Mono\',monospace; font-size:12px;">' + pmEsc(b.bill_no) + (b.version > 1 ? ' <span class="pm-sub">v' + b.version + '</span>' : '') + '</td>'
-        + '<td><b>' + pmEsc(c.vendor_name || '—') + '</b><div class="pm-sub">' + pmEsc(c.depot_name || '') + '</div></td>'
+        + '<td><b>' + pmEsc(c.vendor_name || '—') + '</b><div class="pm-sub">' + pmEsc(c.depot_name || '') + '</div>' + vbKindLine(b) + '</td>'
         + '<td>' + vbMonth(b.period_month) + '</td><td>' + pmEsc(b.invoice_number || '—') + '<div class="pm-sub">' + (b.invoice_date ? fmtDate(b.invoice_date) : '') + '</div></td>'
         + '<td style="text-align:right;">' + vbRs(Number(b.claimed_taxable) + Number(b.claimed_gst)) + '</td>'
         + '<td style="text-align:right;">' + (['approved', 'approved1', 'verified', 'verified1', 'verified2', 'under_review'].indexOf(b.status) >= 0 ? vbRs(b.net_payable) : '—') + '</td>'
@@ -4619,9 +4709,10 @@ function vbRenderStaff(){
 
   box.innerHTML = kpiHtml
     + '<div class="filter-bar" style="margin-bottom:12px;"><div class="filter-group"><label>Contract</label><select class="filter-input" id="vbfContract">' + contractOpts + '</select></div>'
+    + (vbBills.some(b=> vbIsFee(b) || b.mgmt_fee_separate) || vbFilter.kind ? '<div class="filter-group"><label>Bill type</label><select class="filter-input" id="vbfKind">' + [['', 'All bills'], ['monthly', 'Monthly bills'], ['fee', 'Management fee bills'], ['feepend', 'Management fee pending']].map(o=> '<option value="' + o[0] + '"' + (o[0] === (vbFilter.kind || '') ? ' selected' : '') + '>' + o[1] + '</option>').join('') + '</select></div>' : '')
     + '<div class="filter-group"><label>Status</label><select class="filter-input" id="vbfStatus">' + statusOpts + '</select></div>'
     + '<div class="filter-group grow"><label>Search</label><input type="text" class="filter-input" id="vbfQ" placeholder="Vendor, depot, bill no., invoice no." value="' + pmEsc(vbFilter.q) + '"></div>'
-    + (vbFilter.kpi || vbFilter.status || vbFilter.vendor || vbFilter.q ? '<button type="button" class="btn small" id="vbfClear" style="align-self:flex-end;">✕ Clear</button>' : '') + '</div>'
+    + (vbFilter.kpi || vbFilter.status || vbFilter.vendor || vbFilter.q || vbFilter.kind ? '<button type="button" class="btn small" id="vbfClear" style="align-self:flex-end;">✕ Clear</button>' : '') + '</div>'
     + tbl;
 }
 
@@ -5387,7 +5478,7 @@ function vbCertLive(){
 function vbDocCheck(kind){ return (vbCur.docChecks || []).find(k=> k.kind === kind) || null; }
 function vbDocVerChip(kind){        // on page 2, for company staff
   if(vbIsVendor() || ['under_review', 'verified1', 'verified2', 'verified', 'approved1', 'approved'].indexOf(vbCur.bill.status) < 0) return '';
-  const dd = vbDocs(vbCur.contract).find(d=> vbDocKind(d.code) === kind);
+  const dd = vbDocs(vbCur.contract, vbCur.bill).find(d=> vbDocKind(d.code) === kind);
   if(!vbCur.files.some(f=> f.kind === kind) && !(dd && dd.required)) return '';      // nothing to verify
   const ck = vbDocCheck(kind);
   return ' ' + (ck && ck.verified ? '<span class="pm-chip ok">✓ Verified</span>' : '<span class="pm-chip">Not verified yet</span>');
@@ -5397,7 +5488,7 @@ function vbDocVerifyHtml(){
   const cur = vbCurLevel(b), admin = !!(myProfile && myProfile.is_admin);
   if(vbIsVendor() || !cur) return '';
   const multi = vbHasV2(c) || vbHasV3(c);
-  const kinds = vbDocs(c).map(d=> ({ kind:vbDocKind(d.code), label:d.label, required:!!d.required, lvl:vbDocLevel(c, d) }));
+  const kinds = vbDocs(c, b).map(d=> ({ kind:vbDocKind(d.code), label:d.label, required:!!d.required, lvl:vbDocLevel(c, d) }));
   if(files.some(f=> f.kind === 'support')) kinds.push({ kind:'support', label:'Other supporting documents', required:false, lvl:cur });
   const rows = kinds.filter(k=> k.required || files.some(f=> f.kind === k.kind)).map(k=> {
     const fl = files.filter(f=> f.kind === k.kind), ck = vbDocCheck(k.kind), mine = admin || k.lvl === cur, can = fl.length > 0 && mine;
@@ -5414,7 +5505,7 @@ function vbDocVerifyHtml(){
 function vbMissingVerifications(all){          // mandatory documents still to be ticked: those assigned to the verifier the bill is with (all of them for an approval straight from review)
   const cur = vbCur ? vbCurLevel(vbCur.bill) : 0;
   if(!cur) return [];
-  return vbDocs(vbCur.contract).filter(d=> d.required && (all || vbDocLevel(vbCur.contract, d) === cur)).filter(d=> { const ck = vbDocCheck(vbDocKind(d.code)); return !(ck && ck.verified); }).map(d=> d.label);
+  return vbDocs(vbCur.contract, vbCur.bill).filter(d=> d.required && (all || vbDocLevel(vbCur.contract, d) === cur)).filter(d=> { const ck = vbDocCheck(vbDocKind(d.code)); return !(ck && ck.verified); }).map(d=> d.label);
 }
 function vbRequireVerifications(all){
   const miss = vbMissingVerifications(all);
@@ -5467,7 +5558,7 @@ function vbRenderBill(){
   const canDelete = vendorSide && b.status === 'draft' && !b.submitted_at;       // a draft that was never submitted, whatever the billing type
   const showCert = !vendorSide || ['under_review', 'verified', 'verified1', 'verified2', 'approved1', 'approved', 'query'].indexOf(b.status) >= 0 && (Number(b.certified_taxable) !== Number(b.claimed_taxable) || Number(b.deductions) > 0 || b.status === 'approved');
 
-  document.getElementById('vbBillTitle').innerHTML = pmEsc(b.bill_no) + ' <span class="pm-sub">· ' + pmEsc(c.vendor_name) + ' · ' + pmEsc(c.depot_name || '') + ' · ' + vbMonth(b.period_month) + '</span> ' + vbStatusChip(b);
+  document.getElementById('vbBillTitle').innerHTML = pmEsc(b.bill_no) + ' <span class="pm-sub">· ' + pmEsc(c.vendor_name) + ' · ' + pmEsc(c.depot_name || '') + ' · ' + vbMonth(b.period_month) + '</span> ' + vbStatusChip(b) + (vbIsFee(b) ? ' ' + vbKindChip(b) : '');
   const info = (l, v)=> '<div class="pm-info-row"><span>' + l + '</span><span>' + v + '</span></div>';
   const invoiceBlock = editable
     ? '<div class="row2"><div class="field"><label>Invoice number</label><input type="text" id="vb-invno" value="' + pmEsc(b.invoice_number || '') + '"></div><div class="field"><label>Invoice date</label><input type="date" id="vb-invdate" value="' + (b.invoice_date || '') + '"></div></div>'
@@ -5477,7 +5568,7 @@ function vbRenderBill(){
   // ----- page 1: the bill itself -----
   const page1 = '<div id="vbPageDetails" class="vb-page' + (vbPage === 'details' ? ' active' : '') + '">'
     + '<div style="margin-top:4px;">' + invoiceBlock + '</div>'
-    + '<div class="pm-section-title">Bill details</div>' + vbLinesTableHtml(editable, canCertify)
+    + '<div class="pm-section-title">' + (vbIsFee(b) ? 'Final KM run and management fee' : 'Bill details') + '</div>' + vbLinesTableHtml(editable, canCertify)
     + '<div class="pm-section-title">Amounts</div><div id="vb-amounts">' + vbAmountsHtml(b, showCert) + '</div>'
     + (editable ? '<div class="field"><label>Remarks to the company <span style="text-transform:none; letter-spacing:0;">(optional)</span></label><textarea id="vb-vremarks">' + pmEsc(b.vendor_remarks || '') + '</textarea></div>' : (b.vendor_remarks ? '<div class="pm-meta"><b>Vendor remarks:</b> ' + pmEsc(b.vendor_remarks) + '</div>' : ''))
     + '<div style="margin-top:14px; display:flex; gap:8px; flex-wrap:wrap;"><button type="button" class="btn primary" data-vb-page="attach">Next: attachments, messages &amp; actions →</button>'
@@ -5519,7 +5610,7 @@ function vbRenderBill(){
   const tabs = '<div class="vb-tabs"><button type="button" class="vb-tab' + (vbPage === 'details' ? ' active' : '') + '" data-vb-page="details">1 · Bill details</button>'
     + '<button type="button" class="vb-tab' + (vbPage === 'attach' ? ' active' : '') + '" data-vb-page="attach">2 · Attachments, messages &amp; actions' + (nMsg ? ' <span class="pm-sub">· 💬 ' + nMsg + '</span>' : '') + ' <span id="vbAttachBadge" style="margin-left:6px;"></span></button></div>';
 
-  let body = vbStepper(b) + vbWaitingHtml(b)
+  let body = vbStepper(b) + vbWaitingHtml(b) + vbRelatedHtml(b)
     + (b.status === 'query' ? '<div class="banner error" style="display:block; margin-top:10px;"><b>Query' + (b.query_at ? ' raised on ' + pmEsc(fmtDateTime(b.query_at)) : '') + (b.query_by ? ' by ' + pmEsc(pmWho(b.query_by)) : '') + ':</b> ' + pmEsc(b.query_text || '')
       + (vendorSide ? ' — this is the same bill, not a new one. Amend it (page 1: lines / KM, invoice details; page 2: documents), write your response and click <b>Respond &amp; re-submit</b>. The query and your amendments stay in the revision history.' : ' — the vendor can amend the bill and re-submit it; the revision history is kept.') + '</div>' : '')
     + tabs + page1 + page2 + '<input type="file" id="vb-file-input" multiple style="display:none;">';
@@ -5556,6 +5647,7 @@ function vbRenderBill(){
 function vbMgmtKmHtml(editable, canCertify, items, deds){
   const { bill:b, contract:c } = vbCur;
   const rule = c.km_rule || {}, avail = Number(rule.availability_pct != null ? rule.availability_pct : 100);
+  const sep = !!b.mgmt_fee_separate;
   const entered = {}; (b.km_input || []).forEach(k=> { entered[k.model] = k.km; });
   const models = rule.models || [];
   const rate = Math.round(Number(rule.rate_per_km) * 100) / 100;
@@ -5567,7 +5659,7 @@ function vbMgmtKmHtml(editable, canCertify, items, deds){
     const km = entered[m.model] != null ? entered[m.model] : 0;
     return '<tr class="vb-kmrow" data-model="' + pmEsc(m.model) + '" data-assured="' + assured + '"><td><b>' + pmEsc(m.model) + '</b></td><td style="text-align:right;">' + vbNum(m.buses) + '</td>'
       + '<td style="text-align:right;">' + vbNum(perBus) + '</td><td style="text-align:right;">' + vbNum(avail) + '%</td><td style="text-align:right;"><b>' + vbNum(assured) + '</b></td>'
-      + '<td style="text-align:right;">' + (editable ? vbNumInputHtml('vb-km', 'data-model="' + pmEsc(m.model) + '"', km, 130) : '<b>' + vbNum(km) + '</b>') + '</td></tr>';
+      + '<td style="text-align:right;">' + (editable ? vbNumInputHtml('vb-km', 'data-model="' + pmEsc(m.model) + '"' + (sep ? ' disabled' : ''), sep ? 0 : km, 130) : '<b>' + vbNum(km) + '</b>') + '</td></tr>';
   }).join('');
   const mf = key=> items.find(l=> l.line_key === key);
   const calcRows = models.map(m=> {
@@ -5581,9 +5673,11 @@ function vbMgmtKmHtml(editable, canCertify, items, deds){
   const sBase = sum('mf_base'), sOver = sum('mf_over'), sShort = sum('mf_short');
   const lineItems = items.filter(l=> !/^mf_/.test(l.line_key || ''));
   return '<div class="pm-meta" style="margin-bottom:6px;">Management fee <b>' + vbRate(rate) + ' / KM</b> on the KM run up to the assured KM · KM above it earn <b>' + vbNum(pct) + '%</b> of it (' + vbRate(over) + ' / KM) · short KM are ' + (spct < 0 ? 'deducted at' : 'paid at') + ' <b>' + vbNum(Math.abs(spct)) + '%</b> (' + vbRateS(shortR) + ' / KM) · GST ' + vbNum(rule.gst_rate) + '%</div>'
+    + (editable && !vbIsFee(b) ? '<label style="display:flex; gap:8px; align-items:flex-start; margin:6px 0 10px; padding:8px 10px; border:1px solid var(--border); border-radius:8px; font-size:13px; cursor:pointer;"><input type="checkbox" id="vb-mgmt-sep"' + (sep ? ' checked' : '') + ' style="margin-top:3px;"><span><b>Management fee bill will be submitted separately</b><br><span class="pm-sub">Tick this to submit this bill with 0 KM. The management fee is then nil on this bill (KM boxes below are fixed at 0); the manpower and other monthly lines are billed as usual. You then raise the management fee bill from My Bills once the KM are final.</span></span></label>'
+       : (sep ? '<div class="banner warn" style="display:block; margin:6px 0 10px;"><b>Management fee bill will be submitted separately</b> by the vendor: the KM run is taken as 0 on this bill.</div>' : ''))
     + '<div class="table-wrap"><table class="vb-table" data-rate="' + rate + '" data-pct="' + pct + '" data-short="' + spct + '" data-gst="' + Number(rule.gst_rate) + '"><thead><tr><th>Bus model</th><th class="r">Buses</th><th class="r">Assured KM / bus / month</th><th class="r">Fleet availability</th>'
     + '<th class="r">Assured KM for the month</th><th class="r">KM run in the month</th></tr></thead><tbody>' + inputRows + '</tbody></table></div>'
-    + (editable ? '<div class="hint" style="font-size:11px; color:var(--faint); margin-top:4px;">Enter the KM run for each bus model. The management fee, any additional fee or reduction are worked out below.</div>' : '')
+    + (editable ? '<div class="hint" style="font-size:11px; color:var(--faint); margin-top:4px;">' + (vbIsFee(b) ? 'Enter the final KM run for each bus model. ' : 'Enter the KM run for each bus model. ') + 'The management fee, any additional fee or reduction are worked out below.</div>' : '')
     + (!editable ? '' : '<div class="pm-section-title">Management fee calculation</div>'
     + '<div class="table-wrap"><table class="vb-calc"><thead><tr><th>Particulars</th><th class="r">KM</th><th class="r">Rate (₹ / KM)</th><th class="r">Amount (excl. GST)</th></tr></thead><tbody>' + calcRows
     + '<tr class="vb-sub"><td><b>Management fee on the KM run (up to assured)</b></td><td></td><td></td><td class="r"><b id="vb-sub-base">' + vbRs(sBase) + '</b></td></tr>'
@@ -5593,7 +5687,7 @@ function vbMgmtKmHtml(editable, canCertify, items, deds){
     + (canCertify
       ? '<div class="pm-section-title">Certify the amounts</div>' + vbCertifyTableHtml(items)
       : (!editable ? '<div class="pm-section-title">' + vbCombinedTitle(items) + '</div>' + vbCombinedViewHtml(items)
-        : '<div class="pm-section-title">Manpower and other monthly lines</div>' + vbMgmtTable(lineItems, editable, false)))
+        : (vbIsFee(b) ? '' : '<div class="pm-section-title">Manpower and other monthly lines</div>' + vbMgmtTable(lineItems, editable, false))))
     + vbCertAndDedHtml(items, deds, canCertify);
 }
 
@@ -5617,7 +5711,7 @@ function vbLiveTotals(){
       const find = cls=> [...body.querySelectorAll(cls)].find(r=> r.dataset.model === model);
       const fill = (row, q, a)=> { if(row){ row.querySelector('.vb-c-km').textContent = vbNum(q); row.querySelector('.vb-c-amt').textContent = vbRsS(a); } };
       if(isMgmt){
-        const baseKm = Math.min(km, assured), aB = Math.round(baseKm * rate * 100) / 100, ov = Math.max(km - assured, 0), sh = Math.max(assured - km, 0);
+        const baseKm = Math.min(km, assured), aB = Math.round(baseKm * rate * 100) / 100, ov = Math.max(km - assured, 0), sh = ((document.getElementById('vb-mgmt-sep') || {}).checked) ? 0 : Math.max(assured - km, 0);
         const aO = Math.round(ov * over * 100) / 100, aS = vbRound2(sh * shortR);
         fill(find('.vb-calc-base'), baseKm, aB); fill(find('.vb-calc-over'), ov, aO); fill(find('.vb-calc-short'), sh, aS);
         sumA += aB; sumB += aO; sumC += aS;
@@ -5682,6 +5776,11 @@ function vbRequireDocs(){
 async function vbSaveVendorEdits(){
   const b = vbCur.bill, c = vbCur.contract;
   await vbFlushUploads();
+  const sepEl = document.getElementById('vb-mgmt-sep');
+  if(sepEl && !!sepEl.checked !== !!b.mgmt_fee_separate){          // needs supabase-vendor-bills-mgmt-fee-separate.sql
+    const r = await db.rpc('vb_set_mgmt_separate', { p_bill_id:b.id, p_on:sepEl.checked }); if(r.error) throw r.error;
+    b.mgmt_fee_separate = sepEl.checked;
+  }
   const { error } = await db.rpc('vb_save_bill', { p_bill_id:b.id, p_invoice_number:(document.getElementById('vb-invno') || {}).value || null, p_invoice_date:(document.getElementById('vb-invdate') || {}).value || null,
     p_remarks:(document.getElementById('vb-vremarks') || {}).value || null, p_lines:c.billing_mode === 'per_km' ? [] : vbCollectLines(), p_km:(c.billing_mode === 'per_km' || vbHasFee(c)) ? vbCollectKm() : null });
   if(error) throw error;
@@ -5708,7 +5807,7 @@ async function vbAct(act){
       vbRequireDocs();
       await vbSaveVendorEdits();
       const { error } = await db.rpc('vb_submit_bill', { p_bill_id:b.id }); if(error) throw error;
-      done = 'Bill submitted. The company will review it; you can follow its progress here.';
+      done = 'Bill submitted. The company will review it; you can follow its progress here.' + (b.mgmt_fee_separate ? ' The management fee is not on this bill: raise the management fee bill from My Bills once the KM are final.' : '');
     }
     else if(act === 'reply'){
       if(!msg) throw new Error('Write your response to the query first.');
@@ -5796,30 +5895,41 @@ async function vbAct(act){
 }
 
 // ---------- new bill (vendor) ----------
-let vbNewCtx = null;
-function vbOpenNewBill(contractId){
+let vbNewCtx = null, vbNewMode = 'monthly';
+function vbOpenNewBill(contractId, mode){
   const c = vbContract(contractId); if(!c) return;
-  const taken = new Set(vbBills.filter(b=> b.contract_id === c.id).map(b=> String(b.period_month).slice(0, 7)));        // a bill with a query is amended, not replaced
-  const opts = [];
-  const now = new Date();
-  for(let i = 0; i < 24; i++){
-    const d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - i, 1));
-    const iso = d.toISOString().slice(0, 10);
-    if(iso < c.start_date.slice(0, 7) + '-01') break;
-    if(c.end_date && iso > c.end_date.slice(0, 7) + '-01') continue;
-    if(!taken.has(iso.slice(0, 7))) opts.push(iso);
+  const fee = mode === 'fee';
+  const opts = [], labels = {};
+  if(fee){          // months billed with the fee to follow, whose management fee bill has not been raised
+    vbBills.filter(b=> b.contract_id === c.id && !vbIsFee(b) && b.mgmt_fee_separate && b.status !== 'draft' && b.status !== 'rejected' && !vbFeeOf(b))
+      .sort((a, b)=> String(b.period_month).localeCompare(String(a.period_month)))
+      .forEach(b=> { const iso = String(b.period_month).slice(0, 10); opts.push(iso); labels[iso] = vbMonth(iso) + ' — monthly bill ' + b.bill_no + ' (KM to follow)'; });
+  } else {
+    const taken = new Set(vbBills.filter(b=> b.contract_id === c.id && !vbIsFee(b)).map(b=> String(b.period_month).slice(0, 7)));        // a bill with a query is amended, not replaced
+    const now = new Date();
+    for(let i = 0; i < 24; i++){
+      const d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - i, 1));
+      const iso = d.toISOString().slice(0, 10);
+      if(iso < c.start_date.slice(0, 7) + '-01') break;
+      if(c.end_date && iso > c.end_date.slice(0, 7) + '-01') continue;
+      if(!taken.has(iso.slice(0, 7))){ opts.push(iso); labels[iso] = vbMonth(iso); }
+    }
   }
-  vbNewCtx = contractId;
+  vbNewCtx = contractId; vbNewMode = fee ? 'fee' : 'monthly';
   document.getElementById('vbNewBillBanner').style.display = 'none';
-  document.getElementById('vbNewBillSelect').innerHTML = opts.map(o=> '<option value="' + o + '">' + vbMonth(o) + '</option>').join('');
-  document.getElementById('vbNewBillText').textContent = opts.length ? 'Which month is this bill for? (' + c.depot_name + ')' : 'Every month so far already has a bill.';
+  document.getElementById('vbNewBillTitle').textContent = fee ? 'New management fee bill' : 'New bill';
+  document.getElementById('vbNewBillCreateBtn').textContent = fee ? 'Start the management fee bill' : 'Start the bill';
+  document.getElementById('vbNewBillNote').style.display = fee ? '' : 'none';
+  document.getElementById('vbNewBillSelect').innerHTML = opts.map(o=> '<option value="' + o + '">' + labels[o] + '</option>').join('');
+  document.getElementById('vbNewBillText').textContent = opts.length ? (fee ? 'Which month is the management fee for? (' : 'Which month is this bill for? (') + c.depot_name + ')'
+    : (fee ? 'No month is waiting for a management fee bill.' : 'Every month so far already has a bill.');
   document.getElementById('vbNewBillCreateBtn').disabled = !opts.length;
   document.getElementById('vbNewBillOverlay').style.display = 'flex';
 }
 async function vbCreateNewBill(){
   const btn = document.getElementById('vbNewBillCreateBtn'); btn.disabled = true;
   try{
-    const { data, error } = await db.rpc('vb_create_bill', { p_contract_id:vbNewCtx, p_period:document.getElementById('vbNewBillSelect').value });
+    const { data, error } = await db.rpc(vbNewMode === 'fee' ? 'vb_create_fee_bill' : 'vb_create_bill', { p_contract_id:vbNewCtx, p_period:document.getElementById('vbNewBillSelect').value });
     if(error) throw error;
     document.getElementById('vbNewBillOverlay').style.display = 'none';
     await vbLoad(); vpRenderBills();
@@ -5840,19 +5950,20 @@ function vpRenderBills(){
     const unpaid = mine.filter(b=> b.status === 'approved' && b.pay_status !== 'paid').reduce((n, b)=> n + Number(b.net_payable) - Number(b.paid_amount), 0);
     return '<div class="hm-pcard" style="cursor:default;"><div style="display:flex; justify-content:space-between; gap:8px;"><b>' + pmEsc(c.depot_name || '') + '</b><span class="pm-chip ok">' + (c.billing_mode === 'per_km' ? 'Per KM' : 'Management fee') + '</span></div>'
       + '<div class="hm-meta">Billing from ' + fmtDate(c.start_date) + (c.end_date ? ' to ' + fmtDate(c.end_date) : '') + ' · payment within ' + c.credit_days + ' days of approval</div>'
-      + (unpaid ? '<div class="hm-meta">Approved and awaiting payment: <b>' + vbRs(unpaid) + '</b></div>' : '')
-      + '<div style="margin-top:8px;">' + (c.status === 'active' ? '<button type="button" class="btn primary small" data-vb-new="' + c.id + '">+ New bill</button>' : '<span class="pm-sub">Contract closed</span>') + '</div></div>';
+      + (unpaid ? '<div class="hm-meta">Approved and awaiting payment: <b>' + vbRs(unpaid) + '</b></div>' : '') + vbFeeAlertsHtml(mine)
+      + '<div style="margin-top:8px; display:flex; gap:8px; flex-wrap:wrap;">' + (c.status === 'active' ? '<button type="button" class="btn primary small" data-vb-new="' + c.id + '">+ New bill</button>'
+        + (mine.some(b=> vbFeePending(b) && !vbFeeOf(b)) ? '<button type="button" class="btn small" style="border-color:var(--accent); color:var(--accent);" data-vb-new="' + c.id + '" data-vb-mode="fee">+ New management fee bill</button>' : '') : '<span class="pm-sub">Contract closed</span>') + '</div></div>';
   }).join('');
   const bills = vpBills().slice().sort((a, b)=> String(b.period_month).localeCompare(String(a.period_month)) || b.id - a.id);
   const rows = bills.map(b=> {
     const c = vbContract(b.contract_id) || {};
     const act = vbNeedsMe(b) ? (b.status === 'query' ? '<span class="pm-chip bad">Reply to query</span>' : '<span class="pm-chip warn">Complete &amp; submit</span>') : '';
-    return '<tr data-vb-open="' + b.id + '" style="cursor:pointer;"><td style="font-family:\'IBM Plex Mono\',monospace; font-size:12px;">' + pmEsc(b.bill_no) + '</td><td>' + pmEsc(c.depot_name || '') + '</td><td>' + vbMonth(b.period_month) + '</td>'
+    return '<tr data-vb-open="' + b.id + '" style="cursor:pointer;"><td style="font-family:\'IBM Plex Mono\',monospace; font-size:12px;">' + pmEsc(b.bill_no) + '</td><td>' + vbKindChip(b) + '</td><td>' + pmEsc(c.depot_name || '') + '</td><td>' + vbMonth(b.period_month) + '</td>'
       + '<td>' + pmEsc(b.invoice_number || '—') + '</td><td style="text-align:right;">' + vbRs(b.status === 'approved' || b.status === 'approved1' || b.status === 'verified' ? b.net_payable : Number(b.claimed_taxable) + Number(b.claimed_gst)) + '</td>'
-      + '<td>' + vbStatusChip(b) + ' ' + act + '</td><td><button type="button" class="btn small" data-vb-open="' + b.id + '">Open</button></td></tr>';
+      + '<td>' + vbStatusChip(b) + ' ' + act + vbFeePendChip(b) + (vbIsFee(b) && vbParentOf(b) ? ' <span class="pm-sub">linked to ' + pmEsc(vbParentOf(b).bill_no) + '</span>' : '') + '</td><td><button type="button" class="btn small" data-vb-open="' + b.id + '">Open</button></td></tr>';
   }).join('');
   box.innerHTML = '<div class="hm-proj" style="margin-bottom:14px;">' + cards + '</div>'
-    + (rows ? '<div class="table-wrap"><table><thead><tr><th>Bill</th><th>Depot</th><th>Month</th><th>Invoice</th><th style="text-align:right;">Amount</th><th>Status</th><th></th></tr></thead><tbody>' + rows + '</tbody></table></div>'
+    + (rows ? '<div class="table-wrap"><table><thead><tr><th>Bill</th><th>Type</th><th>Depot</th><th>Month</th><th>Invoice</th><th style="text-align:right;">Amount</th><th>Status</th><th></th></tr></thead><tbody>' + rows + '</tbody></table></div>'
       : '<div class="empty-state">No bills yet. Click <b>+ New bill</b> on a contract above to start the first one.</div>');
   const todo = vpBills().filter(vbNeedsMe).length;
   const badge = document.getElementById('vpBillsBadge');
@@ -5904,6 +6015,7 @@ function attachBillsEvents(){
     const t = e.target;
     const act = t.closest('[data-vb-act]'); if(act){ vbAct(act.dataset.vbAct); return; }
     const f = t.closest('[data-vb-file]'); if(f){ e.preventDefault(); vbOpenFile(f.dataset.vbFile); return; }
+    const gt = t.closest('[data-vb-goto]'); if(gt){ e.preventDefault(); if(vbPendingUploads.length && !confirm('Files you picked are not uploaded yet. Open the other bill anyway?')) return; vbOpenBill(Number(gt.dataset.vbGoto)); return; }
     if(t.closest('[data-vb-compare]')){ vbOpenCompare(); return; }
     const pg = t.closest('[data-vb-page]'); if(pg){ vbShowPage(pg.dataset.vbPage); return; }
     const br = t.closest('[data-vb-browse]');
@@ -5942,6 +6054,7 @@ function attachBillsEvents(){
   });
   overlay.addEventListener('input', (e)=> { if(e.target.classList.contains('vb-n')) vbFormatTyped(e.target); if(e.target.closest('.vb-table')) vbLiveTotals(); if(e.target.classList.contains('vb-cq') || e.target.classList.contains('vb-cr')) vbCertLive(); });
   overlay.addEventListener('change', (e)=> {
+    if(e.target.id === 'vb-mgmt-sep'){ document.querySelectorAll('.vb-km').forEach(i=> { i.disabled = e.target.checked; if(e.target.checked) i.value = '0'; }); vbLiveTotals(); return; }
     if(e.target.classList.contains('vb-dcheck') || (e.target.classList.contains('vb-dnote') && e.target.closest('tr').querySelector('.vb-dcheck').checked)){ vbSaveDocCheck(e.target.closest('tr')); return; }
     if(e.target.classList.contains('vb-xitem')){          // default unit from the master item
       const u = e.target.closest('tr').querySelector('.vb-xunit'), opt = e.target.options[e.target.selectedIndex];
@@ -5973,7 +6086,7 @@ function attachBillsEvents(){
     const cfg = e.target.closest('[data-vb-cfg]'); if(cfg){ vbCfgFilter.cfg = vbCfgFilter.cfg === cfg.dataset.vbCfg ? '' : cfg.dataset.vbCfg; vbRenderStaff(); return; }
     if(e.target.closest('#vbcfClear')){ vbCfgFilter = { cfg:'', status:'', q:'' }; vbRenderStaff(); return; }
     const kpi = e.target.closest('[data-vb-kpi]'); if(kpi){ vbFilter.kpi = vbFilter.kpi === kpi.dataset.vbKpi ? '' : kpi.dataset.vbKpi; vbRenderStaff(); return; }
-    if(e.target.closest('#vbfClear')){ vbFilter = { kpi:'', status:'', vendor:'', q:'' }; vbRenderStaff(); return; }
+    if(e.target.closest('#vbfClear')){ vbFilter = { kpi:'', status:'', vendor:'', q:'', kind:'' }; vbRenderStaff(); return; }
     if(e.target.closest('[data-vb-addlegacy]')){ vbOpenLegacy(null); return; }
     const su = e.target.closest('[data-vb-setup]'); if(su){ vbOpenSetup(Number(su.dataset.vbSetup), null); return; }
     const ec = e.target.closest('[data-vb-editc]'); if(ec){ vbOpenSetup(null, Number(ec.dataset.vbEditc)); return; }
@@ -5982,6 +6095,7 @@ function attachBillsEvents(){
   page.addEventListener('change', (e)=> {
     if(e.target.id === 'vbfContract'){ vbFilter.vendor = e.target.value; vbRenderStaff(); }
     else if(e.target.id === 'vbfStatus'){ vbFilter.status = e.target.value; vbRenderStaff(); }
+    else if(e.target.id === 'vbfKind'){ vbFilter.kind = e.target.value; vbRenderStaff(); }
     else if(e.target.dataset && e.target.dataset.misF){ vbMisFilter[e.target.dataset.misF] = e.target.value; vbRenderStaff(); }
     else if(e.target.id === 'vbcfStatus'){ vbCfgFilter.status = e.target.value; vbRenderStaff(); }
   });
@@ -6030,7 +6144,7 @@ function attachBillsEvents(){
   // vendor portal
   const vp = document.getElementById('vpBillsView');
   vp.addEventListener('click', (e)=> {
-    const nb = e.target.closest('[data-vb-new]'); if(nb){ vbOpenNewBill(Number(nb.dataset.vbNew)); return; }
+    const nb = e.target.closest('[data-vb-new]'); if(nb){ vbOpenNewBill(Number(nb.dataset.vbNew), nb.dataset.vbMode); return; }
     const op = e.target.closest('[data-vb-open]'); if(op) vbOpenBill(Number(op.dataset.vbOpen));
   });
   document.getElementById('vpTabTenders').addEventListener('click', ()=> vpShowSection('tenders'));
@@ -11497,14 +11611,14 @@ async function loadTenderBidPrices(tenders){
       if(!t) return;
       const lineItems = liRes.data.filter(li=> li.tender_id === id), costItems = ciRes.data.filter(ci=> ci.tender_id === id);
       const rows = qRes.data.filter(q=> q.tender_id === id).map(q=>{
-        let rate = null;
-        try{ rate = computeVendorFinancials(t, lineItems, costItems, q).effectiveRatePerKm; }catch(e){ rate = null; }
-        return { quoteId:q.id, name:q.vendor_name, rate:round2(rate) };
+        let rate = null, fin = null;
+        try{ fin = computeVendorFinancials(t, lineItems, costItems, q); rate = fin.effectiveRatePerKm; }catch(e){ rate = null; fin = null; }
+        return { quoteId:q.id, name:q.vendor_name, rate:round2(rate), fin };
       });
       let budget = null;
       const internal = internals.find(x=> x.tender_id === id);
       if(internal){ try{ budget = round2(computeBudgetFinancials(t, lineItems, costItems, internal).effectiveRatePerKm); }catch(e){ budget = null; } }
-      tenderBidCache[id] = { rows, budget };
+      tenderBidCache[id] = { rows, budget, lineItems, costItems };
     });
   }catch(err){
     console.error('Could not load bid prices:', err);
@@ -11520,7 +11634,7 @@ function drawTenderBidCards(){
   Object.values(tenderBidCharts).forEach(c=> { try{ c.destroy(); }catch(e){ /* already gone */ } });
   tenderBidCharts = {};
   const list = [...getFilteredTenders()].sort((a, b)=> new Date(b.created_at || 0) - new Date(a.created_at || 0));     // same order as the table
-  if(!list.length){ box.innerHTML = '<div class="empty-state">No tenders match the current filters.</div>'; return; }
+  if(!list.length){ box.innerHTML = '<div class="empty-state">No tenders match the current filters.</div>'; drawTenderBidderCompare(); return; }
   const tc = themeColors(), GREEN = '#4FA97F', AMBER = '#E0A458', BLUE = '#5B8DEF', PURPLE = '#9E7BE0';
   const plots = [];
   box.innerHTML = list.map(t=>{
@@ -11579,6 +11693,116 @@ function drawTenderBidCards(){
     });
   });
   box.querySelectorAll('[data-bid-card]').forEach(card=> card.addEventListener('dblclick', ()=> openTenderDetail(Number(card.dataset.bidCard))));
+  drawTenderBidderCompare();
+}
+
+// ---------------- One bidder across locations: the complete breakup of his bid at every depot in the table ----------------
+let tenderCmpBidder = '';
+const tenderCmpKey = n=> String(n || '').toLowerCase().replace(/\s+/g, ' ').trim();
+function tenderCmpModel(){
+  const list = [...getFilteredTenders()].sort((a, b)=> new Date(b.created_at || 0) - new Date(a.created_at || 0));        // same order as the table
+  const loaded = list.filter(t=> { const c = tenderBidCache[t.id]; return c && !c.error && c.rows; });
+  const names = {}, counts = {};
+  loaded.forEach(t=> tenderBidCache[t.id].rows.filter(r=> r.fin).forEach(r=> { const k = tenderCmpKey(r.name); if(!k) return; if(!names[k]) names[k] = r.name; counts[k] = (counts[k] || 0) + 1; }));
+  return { list, loaded, names, counts, keys:Object.keys(names).sort((a, b)=> (counts[b] - counts[a]) || names[a].localeCompare(names[b])) };
+}
+function tenderCmpTable(m, key){
+  const cols = [];
+  m.loaded.forEach(t=> {
+    const c = tenderBidCache[t.id];
+    const mine = c.rows.filter(r=> r.fin && tenderCmpKey(r.name) === key).sort((a, b)=> (a.rate == null) - (b.rate == null) || a.rate - b.rate)[0];
+    if(!mine) return;
+    const priced = c.rows.filter(r=> r.rate != null).sort((a, b)=> a.rate - b.rate);
+    const l1 = priced.length ? priced[0].rate : null;
+    const rank = mine.rate != null ? priced.findIndex(r=> r.quoteId === mine.quoteId) + 1 : null;
+    cols.push({ t, c, r:mine, fin:mine.fin, rank, of:priced.length, l1, awarded:t.awarded_quote_id != null && String(t.awarded_quote_id) === String(mine.quoteId) });
+  });
+  const rows = [];      // { sec:'…' } | { label, cells:[{ main, sub, val, plain }], total, lowHigh }
+  const sec = txt=> rows.push({ sec:txt });
+  const row = (label, cells, o)=> rows.push(Object.assign({ label, cells }, o || {}));
+  const money = v=> v == null || !isFinite(v) ? '—' : '₹' + Number(v).toLocaleString('en-IN', { maximumFractionDigits:0 });
+  const rate2 = v=> v == null || !isFinite(v) ? '—' : '₹' + Number(v).toLocaleString('en-IN', { minimumFractionDigits:2, maximumFractionDigits:2 });
+  const pct = v=> v == null || !isFinite(v) ? '—' : (v > 0 ? '+' : '') + v.toFixed(1) + '%';
+
+  sec('The bid');
+  row('Buses', cols.map(x=> ({ main:x.t.total_buses != null ? fmtNum(x.t.total_buses) : '—' })));
+  row('Fleet availability', cols.map(x=> ({ main:x.t.availability_factor != null ? fmtNum(x.t.availability_factor) + '%' : '—' })));
+  row('Yearly KM (assured, after availability)', cols.map(x=> ({ main:fmtNum(Math.round(x.fin.yearlyKm)) })));
+  row('Position among the bids', cols.map(x=> ({ main:x.rank ? (x.rank === 1 ? 'L1' : 'L' + x.rank) + ' of ' + x.of : '—', sub:x.awarded ? '★ awarded' : '' })));
+
+  sec('Manpower (monthly, per person)');
+  const lineNames = [], lineKey = x=> tenderCmpKey(x);
+  cols.forEach(x=> x.fin.lineResults.forEach(lr=> { const k = lineKey(lr.lineItem.activity_name); if(k && !lineNames.some(y=> y.k === k)) lineNames.push({ k, name:lr.lineItem.activity_name }); }));
+  lineNames.forEach(ln=> row(ln.name, cols.map(x=> {
+    const lr = x.fin.lineResults.find(r=> lineKey(r.lineItem.activity_name) === ln.k);
+    if(!lr) return { main:'—' };
+    return { main:rate2(lr.rate), val:lr.rate > 0 ? lr.rate : null, sub:fmtNum(lr.qty) + ' nos = ' + money(lr.total) + ' / month' };
+  }), { lowHigh:true }));
+  row('Manpower total / month', cols.map(x=> ({ main:money(x.fin.manpowerTotalMonthly) })), { total:true });
+  row('Manpower total / year', cols.map(x=> ({ main:money(x.fin.manpowerTotal) })));
+  row('GST on manpower', cols.map(x=> ({ main:x.fin.manpowerGstApplicable ? money(x.fin.manpowerGst) : 'not applicable', sub:x.fin.manpowerGstApplicable ? fmtNum(x.fin.manpowerGstRate) + '%' : '' })));
+
+  sec('Other cost items (yearly)');
+  const costNames = [];
+  cols.forEach(x=> x.fin.costResults.forEach(cr=> { const k = lineKey(cr.costItem.field_name); if(k && !costNames.some(y=> y.k === k)) costNames.push({ k, name:cr.costItem.field_name }); }));
+  costNames.forEach(cn=> row(cn.name, cols.map(x=> {
+    const cr = x.fin.costResults.find(r=> lineKey(r.costItem.field_name) === cn.k);
+    if(!cr) return { main:'—' };
+    const kind = cr.costItem.kind, a = Number(cr.amount) || 0;
+    const sub = kind === 'per_km' ? rate2(a) + ' / KM' : kind === 'working_capital' ? fmtNum(a) + '% of the cost base' : kind === 'uniform' ? rate2(a) + ' × ' + fmtNum(cr.qty) + ' sets' : '';
+    return { main:money(cr.total), val:cr.total > 0 ? cr.total : null, sub };
+  }), { lowHigh:true }));
+  row('Cost items total', cols.map(x=> ({ main:money(x.fin.costItemsTotal) })), { total:true });
+  row('GST on cost items', cols.map(x=> ({ main:money(x.fin.costItemsGst) })));
+
+  sec('Totals (yearly)');
+  row('Sub-total (excl. GST)', cols.map(x=> ({ main:money(x.fin.subTotal) })), { total:true });
+  row('GST', cols.map(x=> ({ main:money(x.fin.gstTotal) })));
+  row('Grand total (incl. GST)', cols.map(x=> ({ main:money(x.fin.grandTotal) })), { total:true });
+  row('₹ per KM (excl. GST)', cols.map(x=> ({ main:rate2(x.fin.perKm(x.fin.subTotal)) })));
+  row('₹ per KM (incl. GST)', cols.map(x=> ({ main:rate2(x.r.rate), val:x.r.rate })), { total:true, lowHigh:true });
+  row('Lowest bid here (L1), ₹ per KM', cols.map(x=> ({ main:rate2(x.l1) })));
+  row('This bid vs L1', cols.map(x=> ({ main:x.rank === 1 ? 'L1' : x.l1 && x.r.rate ? pct((x.r.rate / x.l1 - 1) * 100) : '—' })));
+  if(cols.some(x=> x.c.budget != null)){
+    row('Budget, ₹ per KM', cols.map(x=> ({ main:rate2(x.c.budget) })));
+    row('This bid vs budget', cols.map(x=> ({ main:x.c.budget && x.r.rate ? pct((x.r.rate / x.c.budget - 1) * 100) : '—' })));
+  }
+  return { cols, rows };
+}
+function drawTenderBidderCompare(){
+  const box = document.getElementById('tenderBidderCompare');
+  if(!box) return;
+  const m = tenderCmpModel();
+  if(!m.list.length){ box.innerHTML = '<div class="empty-state">No tenders match the current filters.</div>'; return; }
+  if(!m.keys.length){ box.innerHTML = '<div class="empty-state">' + (m.list.some(t=> !(t.id in tenderBidCache)) ? 'Loading the bids…' : 'No submitted bids to compare yet.') + '</div>'; return; }
+  if(m.keys.indexOf(tenderCmpBidder) < 0) tenderCmpBidder = m.keys[0];
+  const { cols, rows } = tenderCmpTable(m, tenderCmpBidder);
+  const opts = m.keys.map(k=> '<option value="' + pmEsc(k) + '"' + (k === tenderCmpBidder ? ' selected' : '') + '>' + pmEsc(m.names[k]) + ' (' + m.counts[k] + ' bid' + (m.counts[k] === 1 ? '' : 's') + ')</option>').join('');
+  const lowHigh = (cells, c)=> {
+    const vals = cells.map(x=> x.val).filter(v=> v != null);
+    if(vals.length < 2) return '';
+    const lo = Math.min(...vals), hi = Math.max(...vals);
+    return c.val == null || lo === hi ? '' : c.val === lo ? ' td-cmp-lo' : c.val === hi ? ' td-cmp-hi' : '';
+  };
+  const head = '<tr><th style="min-width:210px;"></th>' + cols.map(x=> '<th style="text-align:right; min-width:150px;">' + pmEsc(x.t.depot_name) + (x.awarded ? ' ★' : '') + '<span class="td-cmp-sub">' + pmEsc(tenderWorkflowStatusLabel(x.t).text) + '</span></th>').join('') + '</tr>';
+  const body = rows.map(r=> r.sec
+    ? '<tr class="td-cmp-sec"><td colspan="' + (cols.length + 1) + '">' + pmEsc(r.sec) + '</td></tr>'
+    : '<tr' + (r.total ? ' class="td-cmp-tot"' : '') + '><td>' + pmEsc(r.label) + '</td>' + r.cells.map(c=> '<td class="n' + (r.lowHigh ? lowHigh(r.cells, c) : '') + '">' + pmEsc(c.main) + (c.sub ? '<span class="td-cmp-sub">' + pmEsc(c.sub) + '</span>' : '') + '</td>').join('') + '</tr>').join('');
+  box.innerHTML = '<div style="display:flex; gap:12px; flex-wrap:wrap; align-items:flex-end; margin-bottom:12px;"><div class="field" style="margin:0;"><label>Bidder</label><select id="tenderCmpSel" style="min-width:300px;">' + opts + '</select></div>'
+    + '<div class="footer-note" style="margin:0 0 8px;">' + cols.length + ' location' + (cols.length === 1 ? '' : 's') + ' · all rates are as bid · <span class="td-cmp-lo">green</span> = lowest and <span class="td-cmp-hi">amber</span> = highest across the locations · ★ awarded</div>'
+    + '<button type="button" class="btn small" id="tenderCmpCsv" style="margin-left:auto;">⬇ Download CSV</button></div>'
+    + '<div class="td-cmp-wrap"><table><thead>' + head + '</thead><tbody>' + body + '</tbody></table></div>';
+  document.getElementById('tenderCmpSel').addEventListener('change', e=> { tenderCmpBidder = e.target.value; drawTenderBidderCompare(); });
+  document.getElementById('tenderCmpCsv').addEventListener('click', ()=> {
+    const esc = v=> { const t = v == null ? '' : String(v); return /[",\n\r]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t; };
+    const out = [[m.names[tenderCmpBidder]].concat(cols.map(x=> x.t.depot_name)).map(esc).join(',')];
+    rows.forEach(r=> { if(r.sec) out.push(esc(r.sec)); else out.push([r.label].concat(r.cells.map(c=> c.main + (c.sub ? ' (' + c.sub + ')' : ''))).map(esc).join(',')); });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob(['\ufeff' + out.join('\r\n')], { type:'text/csv;charset=utf-8' }));
+    a.download = 'Bidder-' + m.names[tenderCmpBidder].replace(/[^\w]+/g, '-') + '-by-location.csv';
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(()=> URL.revokeObjectURL(a.href), 2000);
+  });
 }
 
 function renderTenders(){
@@ -11772,6 +11996,7 @@ function renderMasterFrozenView(tender){
     shortRow('Type', billingTypeLabel(tender.billing_type)),
     shortRowWrap('Bus Requirement', busMixText),
     shortRow('Availability Factor %', tender.availability_factor),
+    shortRow('Number of Depots', tender.depot_count),
     tender.operator_agreement_url ? shortRow('Operator Agreement', `<a href="${tender.operator_agreement_url}" target="_blank" rel="noopener" class="btn small">📄 Open</a>`) : '',
     shortRow('Status', `<span class="badge ${wf.cls}">${wf.text}</span>`)
   ].join('');
@@ -11793,7 +12018,7 @@ function applyTenderEditLock(tender){
   document.getElementById('tdMasterEditViewBottom').style.display = locked ? 'none' : 'block';
   document.getElementById('tdMasterFrozenViewBottom').style.display = locked ? 'grid' : 'none';
   if(locked) renderMasterFrozenView(tender);
-  const masterFieldIds = ['td-t-location','td-t-subject','td-t-project','td-t-billing-type','td-t-background','td-t-availability','td-t-scope','td-t-terms','td-t-operator-agreement','td-t-benchmark','td-t-budget-manpower-gst','td-t-budget-manpower-gst-rate','td-t-closure-date','td-t-approver1','td-t-approver2'];
+  const masterFieldIds = ['td-t-location','td-t-subject','td-t-project','td-t-billing-type','td-t-background','td-t-availability','td-t-depot-count','td-t-scope','td-t-terms','td-t-operator-agreement','td-t-benchmark','td-t-budget-manpower-gst','td-t-budget-manpower-gst-rate','td-t-closure-date','td-t-approver1','td-t-approver2'];
   masterFieldIds.forEach(id=>{
     const el = document.getElementById(id);
     if(!el) return;
@@ -11872,6 +12097,8 @@ async function handleNewTenderSubmit(e){
       approver_2_id: document.getElementById('nt-t-approver2').value || null,
       created_by: currentUser.id
     };
+    const dcNew = document.getElementById('nt-t-depot-count').value;
+    if(dcNew) payload.depot_count = Math.max(1, Math.round(Number(dcNew)));          // needs supabase-tender-depot-count.sql
     const { data, error } = await db.from('vendor_tenders').insert(payload).select().single();
     if(error) throw error;
     const benchmark = document.getElementById('nt-t-benchmark').value;
@@ -11922,6 +12149,7 @@ async function cloneTender(sourceTenderId){
       total_assured_km_per_month: fullTender.total_assured_km_per_month,
       total_km_per_month: fullTender.total_km_per_month,
       availability_factor: fullTender.availability_factor,
+      depot_count: fullTender.depot_count,
       scope_of_work: fullTender.scope_of_work,
       terms: fullTender.terms,
       operator_agreement_url: fullTender.operator_agreement_url,
@@ -12040,6 +12268,7 @@ async function openTenderDetail(id){
     document.getElementById('td-t-billing-type').value = tender.billing_type || '';
     document.getElementById('td-t-background').value = tender.background || '';
     document.getElementById('td-t-availability').value = tender.availability_factor ?? '';
+    document.getElementById('td-t-depot-count').value = tender.depot_count ?? '';
     document.getElementById('td-t-scope').value = tender.scope_of_work || '';
     document.getElementById('td-t-terms').value = tender.terms || '';
     document.getElementById('td-t-operator-agreement').value = tender.operator_agreement_url || '';
@@ -12123,6 +12352,8 @@ async function saveTenderDetail(){
       approver_1_id: document.getElementById('td-t-approver1').value || null,
       approver_2_id: document.getElementById('td-t-approver2').value || null
     };
+    const dcEdit = document.getElementById('td-t-depot-count').value;
+    if(dcEdit || (currentTenderData && currentTenderData.depot_count != null)) payload.depot_count = dcEdit ? Math.max(1, Math.round(Number(dcEdit))) : null;          // needs supabase-tender-depot-count.sql
     const { error } = await db.from('vendor_tenders').update(payload).eq('id', currentTenderId);
     if(error) throw error;
     const benchmark = document.getElementById('td-t-benchmark').value;
@@ -13960,6 +14191,7 @@ function renderVendorTenderSummary(t){
     shortRow('Project', t.project),
     shortRowWrap('Bus Requirement', busMixText),
     shortRow('Availability Factor %', t.availability_factor),
+    shortRow('Number of Depots', t.depot_count),
     t.operator_agreement_url ? fullRow('Operator Agreement', `<a href="${t.operator_agreement_url}" target="_blank" rel="noopener" class="btn small">📄 Download Draft Operator Agreement having Scope and Terms in detail</a>`) : ''
   ].join('');
 
@@ -14129,6 +14361,7 @@ function buildTenderPrintDocument(){
         ${row('Project', t.project)}
         ${row('Type', billingTypeLabel(t.billing_type))}
         ${row('Availability Factor %', t.availability_factor)}
+        ${row('Number of Depots', t.depot_count)}
         ${row('Target Closure Date', t.target_closure_date ? fmtDate(t.target_closure_date) : '—')}
         ${row('Status', wf.text)}
         ${row('Approver 1', approver1)}
