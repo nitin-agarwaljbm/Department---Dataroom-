@@ -3910,13 +3910,15 @@ function vbUpdateNavBadge(){
 }
 
 // ---------- files: saved in OneDrive / SharePoint (same flow as the project files); nothing is kept in Supabase ----------
-async function vbUploadFile(billId, kind, file){
+async function vbUploadFile(billId, kind, file, contractId){
   if(file.size > 20 * 1024 * 1024) throw new Error('"' + file.name + '" is larger than 20 MB.');
   if(vaReadOnly()) throw new Error('Preview mode is read-only.');
   const { data } = await db.auth.getSession();
   const token = data && data.session && data.session.access_token;
   if(!token) throw new Error('Your session has expired -- please sign in again.');
-  const fd = new FormData(); fd.append('bill_id', billId); fd.append('kind', kind); fd.append('file', file);
+  const fd = new FormData();
+  if(contractId){ fd.append('contract_id', contractId); fd.append('kind', 'agreement'); } else { fd.append('bill_id', billId); fd.append('kind', kind); }
+  fd.append('file', file);
   let res;
   try{
     res = await fetch(CONFIG.supabaseUrl + '/functions/v1/upload-bill-file', { method:'POST', headers:{ Authorization:'Bearer ' + token, apikey:CONFIG.supabaseAnonKey }, body:fd });
@@ -3924,6 +3926,7 @@ async function vbUploadFile(billId, kind, file){
   let out = {};
   try{ out = await res.json(); }catch(e){ /* not JSON */ }
   if(res.status === 404) throw new Error('The upload service is not set up yet (Edge Function upload-bill-file).');
+  if(contractId && res.status === 400 && /choose a file/i.test(out.error || '')) throw new Error('The upload service has to be updated first: re-deploy the Edge Function upload-bill-file with the new edge-function-upload-bill-file.ts.');
   if(!res.ok || !out.url) throw new Error(out.error || '"' + file.name + '" could not be uploaded (' + res.status + ').');
   return out;
 }
@@ -3933,6 +3936,15 @@ function vbOpenFile(url){
 }
 
 // ---------- the open bill ----------
+// signed agreement / work-order files of the contract: shown to every company person on every bill of it (never to the bidder)
+function vbAgreementHtml(){
+  if(!vbCur || vbIsVendor()) return '';
+  const fl = (vbCur.agreeFiles || []).filter(f=> f.url);
+  if(!fl.length) return '';
+  const ref = vbCur.contract && vbCur.contract.contract_ref;
+  return '<div class="panel" style="margin-top:10px; background:var(--panel-2);"><div class="panel-title">📄 Signed agreement / work order <span class="count">' + fl.length + ' file' + (fl.length === 1 ? '' : 's') + '</span></div>'
+    + (ref ? '<div class="pm-sub" style="margin-bottom:4px;">Ref. ' + pmEsc(ref) + '</div>' : '') + fl.map(f=> vbFileLineHtml(f, false)).join('') + '</div>';
+}
 async function vbFetchBill(id){
   const [b, l, m, e, f, p, dk] = await Promise.all([
     db.from('vb_bills').select('*').eq('id', id).single(),
@@ -3945,7 +3957,8 @@ async function vbFetchBill(id){
   ]);
   [b, l, m, e, f, p].forEach(x=> { if(x.error) throw x.error; });
   const c = vbContract(b.data.contract_id) || (await db.from('vb_contracts').select(VB_CONTRACT_COLS).eq('id', b.data.contract_id).single()).data;
-  return { bill:b.data, contract:c, lines:l.data, messages:m.data, events:e.data, files:f.data, payments:p.data, docChecks:dk && !dk.error ? dk.data : [] };
+  const af = vbIsVendor() ? null : await db.from('vb_contract_files').select('id,contract_id,file_name,url,size_bytes,created_at').eq('contract_id', b.data.contract_id).order('created_at');      // before supabase-vendor-bills-agreement-docs.sql: none
+  return { bill:b.data, contract:c, lines:l.data, messages:m.data, events:e.data, files:f.data, payments:p.data, docChecks:dk && !dk.error ? dk.data : [], agreeFiles:af && !af.error ? af.data : [] };
 }
 async function vbOpenBill(id){
   const b0 = vbBill(id), c0 = b0 && vbContract(b0.contract_id);
@@ -4930,6 +4943,40 @@ function vbCollectDocs(){
     required:r.dataset.code === 'invoice' || r.querySelector('.vbc-doc-req').value === '1', level:Number(r.querySelector('.vbc-doc-level').value) || 1
   })).filter(d=> d.label);
 }
+// ---------- signed agreement / work-order files on the contract (the admin attaches any number; saved to OneDrive when the set-up is saved) ----------
+let vbcAgFiles = [], vbcAgPending = [], vbcAgOk = true;
+async function vbcAgLoad(contractId){
+  vbcAgFiles = []; vbcAgPending = []; vbcAgOk = true;
+  if(!contractId) return;
+  const r = await db.from('vb_contract_files').select('id,contract_id,file_name,url,size_bytes,created_at').eq('contract_id', contractId).order('created_at');
+  if(r.error){ vbcAgOk = false; return; }                // supabase-vendor-bills-agreement-docs.sql not run yet
+  vbcAgFiles = (r.data || []).filter(f=> f.url);
+}
+function vbcAgListHtml(){
+  const ex = vbcAgFiles.map(f=> '<div class="vb-file"><a href="#" data-vb-file="' + pmEsc(f.url) + '">📎 ' + pmEsc(f.file_name) + '</a> <span class="pm-sub">· ' + Math.max(1, Math.round((f.size_bytes || 0) / 1024)) + ' KB · ' + pmEsc(fmtDateTime(f.created_at)) + '</span> <button type="button" class="btn small" data-vbc-agrm="' + f.id + '">✕</button></div>').join('');
+  const pe = vbcAgPending.map((f, i)=> '<div class="vb-file">📄 ' + pmEsc(f.name) + ' <span class="pm-sub">· chosen, uploads when you save</span> <button type="button" class="btn small" data-vbc-agunpend="' + i + '">✕</button></div>').join('');
+  return ex + pe || '<div class="pm-sub">Nothing attached yet.</div>';
+}
+function vbcAgRefresh(){ const el = document.getElementById('vbc-ag-list'); if(el) el.innerHTML = vbcAgListHtml(); }
+function vbcAgAdd(fileList){ [...fileList].forEach(f=> vbcAgPending.push(f)); vbcAgRefresh(); }
+function vbcAgPanelHtml(){
+  return '<div class="panel" style="margin:10px 0;"><div class="panel-title">Signed agreement / work-order documents <span class="count">optional</span></div>'
+    + '<div class="hint" style="font-size:11.5px; color:var(--faint); margin-bottom:8px;">Attach the signed agreement, work order and annexures: any number of files, up to 20 MB each. Every verifier, approver and the other people in this contract\x27s chain can open them from each bill; the bidder cannot.</div>'
+    + (vbcAgOk
+      ? '<div id="vbc-ag-list">' + vbcAgListHtml() + '</div><div class="pm-drop" data-vbc-agdrop style="margin-top:6px;"><span>📎 Drag files here, or <button type="button" class="btn small" data-vbc-agbrowse>Browse…</button></span></div><input type="file" id="vbc-ag-input" multiple style="display:none;">'
+      : '<div class="pm-sub">Not available yet: run <b>supabase-vendor-bills-agreement-docs.sql</b> in the Supabase SQL Editor first.</div>')
+    + '</div>';
+}
+// upload what was chosen once the contract exists; returns an error text, or '' when all went well
+async function vbcAgFlush(contractId){
+  if(!vbcAgPending.length) return '';
+  const list = vbcAgPending.slice(); let done = 0;
+  try{
+    for(const f of list){ await vbUploadFile(null, 'agreement', f, contractId); done++; }
+  }catch(e){ vbcAgPending = list.slice(done); return e.message; }
+  vbcAgPending = []; return '';
+}
+const vbcAgFailMsg = err=> 'Saved, but the agreement file(s) could not be uploaded: ' + err + ' Open the contract with Edit and attach them again.';
 let vbSetupCtx = null;       // { tenderId, contractId, mode, template, kmRule }
 async function vbOpenSetup(tenderId, contractId){
   if(contractId){ const cc = vbContract(contractId); if(cc && cc.is_legacy){ vbOpenLegacy(cc); return; } }
@@ -4937,6 +4984,7 @@ async function vbOpenSetup(tenderId, contractId){
     const staff = pmStaff();
     const opts = sel=> '<option value="">— not assigned —</option>' + staff.map(p=> '<option value="' + p.id + '"' + (p.id === sel ? ' selected' : '') + '>' + pmEsc(p.display_name) + '</option>').join('');
     let c = contractId ? vbContract(contractId) : null;
+    await vbcAgLoad(contractId || null);
     const tId = c ? c.tender_id : tenderId;
     const tender = rawTenders.find(t=> t.id === tId);
     let template = c ? c.template : [], kmRule = c ? c.km_rule : null, mode = c ? c.billing_mode : (tender && tender.billing_type === 'per_km' ? 'per_km' : 'management');
@@ -4972,6 +5020,7 @@ async function vbOpenSetup(tenderId, contractId){
     document.getElementById('vbContractBody').innerHTML =
       '<div class="pm-meta" style="margin-bottom:8px;">Vendor: <b>' + pmEsc(c ? c.vendor_name : (tender && awardedVendorNameFor(tender)) || '') + '</b> · Billing basis: <b>' + (mode === 'per_km' ? 'Per KM' : 'Management fee') + '</b></div>'
       + vbExpenseHeadHtml(c)
+      + vbcAgPanelHtml()
       + '<div class="row2"><div class="field"><label>Billing starts</label><input type="date" id="vbc-start" value="' + (c ? c.start_date : today.slice(0, 8) + '01') + '"' + (c ? ' disabled' : '') + '></div>'
       + '<div class="field"><label>Contract ends <span style="text-transform:none; letter-spacing:0;">(optional)</span></label><input type="date" id="vbc-end" value="' + (c && c.end_date ? c.end_date : '') + '"></div></div>'
       + '<div class="row2"><div class="field"><label>Credit period <span style="text-transform:none; letter-spacing:0;">(days to pay after approval)</span></label><input type="text" inputmode="numeric" autocomplete="off" class="vb-n" id="vbc-credit" value="' + vbNumStr(c ? c.credit_days : 30) + '"></div>'
@@ -5028,9 +5077,10 @@ async function vbSaveSetup(){
       showBanner('globalBanner', 'Billing was set up, but the approval chain could not be saved: ' + e2.message + ' Open the contract with Edit and save it again.', 'error');
       return;
     }
+    const agErr = await vbcAgFlush(x.contractId || res.data);
     document.getElementById('vbContractOverlay').style.display = 'none';
     await vbLoad(); vbRenderStaff();
-    showBanner('globalBanner', x.contractId ? 'Billing set-up saved.' : 'Billing is set up. The vendor can now submit monthly bills.', 'success');
+    showBanner('globalBanner', agErr ? vbcAgFailMsg(agErr) : (x.contractId ? 'Billing set-up saved.' : 'Billing is set up. The vendor can now submit monthly bills.'), agErr ? 'error' : 'success');
   }catch(err){
     showBanner('vbContractBanner', err.message, 'error');
   }finally{
@@ -5092,6 +5142,7 @@ function vbLineRowHtml(l, excluded){
 }
 async function vbOpenLegacy(c){
   await vbLoadMasters();
+  await vbcAgLoad(c ? c.id : null);
   const staff = pmStaff();
   const opts = sel=> '<option value="">— not assigned —</option>' + staff.map(p=> '<option value="' + p.id + '"' + (p.id === sel ? ' selected' : '') + '>' + pmEsc(p.display_name) + '</option>').join('');
   const vend = vbVendorProfiles();
@@ -5116,6 +5167,7 @@ async function vbOpenLegacy(c){
     + '<div class="field"><label>' + lab('Depot') + '</label>' + masterSelectHtml('depot', 'vbl-loc', c ? c.depot_name || '' : '') + '</div></div>'
     + '<div class="row2"><div class="field"><label>' + lab('Agreement / work-order ref.', 'optional') + '</label><input type="text" id="vbl-ref" value="' + pmEsc(c ? c.contract_ref || '' : '') + '"></div>'
     + '<div class="field"><label>' + lab('Bidder e-mail', 'optional; a @jbmgroup.com id finds the staff login') + '</label><input type="text" id="vbl-email" value="' + pmEsc(c ? c.vendor_email || '' : '') + '"></div></div>'
+    + vbcAgPanelHtml()
     + '<div class="field"><label>' + lab('Bidder login', 'a registered bidder account, or a JBM staff id (@jbmgroup.com), that will submit these bills') + '</label><select id="vbl-user"><option value="">— not registered yet / link later —</option>'
     + '<optgroup label="Bidder accounts">' + vend.map(p=> '<option value="' + p.id + '"' + (c && c.vendor_user === p.id ? ' selected' : '') + '>' + pmEsc(vbVendorLabel(p)) + '</option>').join('') + '</optgroup>'
     + '<optgroup label="JBM staff (@jbmgroup.com)">' + vbStaffBidders().map(p=> '<option value="' + p.id + '"' + (c && c.vendor_user === p.id ? ' selected' : '') + '>' + pmEsc((p.display_name || 'Staff') + (p.email ? ' — ' + p.email : '')) + '</option>').join('') + '</optgroup></select>'
@@ -5204,9 +5256,10 @@ async function vbSaveLegacy(){
       showBanner('globalBanner', 'The contract was added, but the approval chain could not be saved: ' + e2.message + ' Open the contract with Edit and save it again.', 'error');
       return;
     }
+    const agErr = await vbcAgFlush(newId);
     document.getElementById('vbContractOverlay').style.display = 'none';
     await vbLoad(); vbRenderStaff();
-    showBanner('globalBanner', x.contractId ? 'Contract saved.' : 'Contract added.' + (user ? ' The bidder can now bill from his login.' : ' Link it to the bidder\'s login once he registers (Contracts & set-up → Edit).'), 'success');
+    showBanner('globalBanner', agErr ? vbcAgFailMsg(agErr) : (x.contractId ? 'Contract saved.' : 'Contract added.' + (user ? ' The bidder can now bill from his login.' : ' Link it to the bidder\'s login once he registers (Contracts & set-up → Edit).')), agErr ? 'error' : 'success');
   }catch(err){
     showBanner('vbContractBanner', err.message, 'error');
     const bn = document.getElementById('vbContractBanner'); if(bn) bn.scrollIntoView({ block:'nearest' });
@@ -5617,7 +5670,7 @@ function vbRenderBill(){
   const tabs = '<div class="vb-tabs"><button type="button" class="vb-tab' + (vbPage === 'details' ? ' active' : '') + '" data-vb-page="details">1 · Bill details</button>'
     + '<button type="button" class="vb-tab' + (vbPage === 'attach' ? ' active' : '') + '" data-vb-page="attach">2 · Attachments, messages &amp; actions' + (nMsg ? ' <span class="pm-sub">· 💬 ' + nMsg + '</span>' : '') + ' <span id="vbAttachBadge" style="margin-left:6px;"></span></button></div>';
 
-  let body = vbStepper(b) + vbWaitingHtml(b) + vbRelatedHtml(b)
+  let body = vbStepper(b) + vbWaitingHtml(b) + vbRelatedHtml(b) + vbAgreementHtml()
     + (b.status === 'query' ? '<div class="banner error" style="display:block; margin-top:10px;"><b>Query' + (b.query_at ? ' raised on ' + pmEsc(fmtDateTime(b.query_at)) : '') + (b.query_by ? ' by ' + pmEsc(pmWho(b.query_by)) : '') + ':</b> ' + pmEsc(b.query_text || '')
       + (vendorSide ? ' — this is the same bill, not a new one. Amend it (page 1: lines / KM, invoice details; page 2: documents), write your response and click <b>Respond &amp; re-submit</b>. The query and your amendments stay in the revision history.' : ' — the vendor can amend the bill and re-submit it; the revision history is kept.') + '</div>' : '')
     + tabs + page1 + page2 + '<input type="file" id="vb-file-input" multiple style="display:none;">';
@@ -6115,6 +6168,7 @@ function attachBillsEvents(){
   const cOv = document.getElementById('vbContractOverlay');
   cOv.addEventListener('input', (e)=> { if(e.target.classList.contains('vb-n')) vbFormatTyped(e.target); if(e.target.closest('#vbm-fleet-panel')) vbMgmtNote(); });
   cOv.addEventListener('change', (e)=> {
+    if(e.target.id === 'vbc-ag-input'){ vbcAgAdd(e.target.files); e.target.value = ''; return; }
     if(e.target.classList.contains('vbl-l-item')){       // default unit from the master item
       const u = e.target.closest('tr').querySelector('.vbl-l-unit'), opt = e.target.options[e.target.selectedIndex];
       if(u && !u.value.trim() && opt && opt.dataset.unit) u.value = opt.dataset.unit;
@@ -6130,7 +6184,20 @@ function attachBillsEvents(){
       if(sel && hit && !sel.value) sel.value = hit.id;
     }
   });
-  cOv.addEventListener('click', (e)=> {
+  cOv.addEventListener('dragover', (e)=> { const z = e.target.closest('[data-vbc-agdrop]'); if(z){ e.preventDefault(); z.classList.add('over'); } });
+  cOv.addEventListener('dragleave', (e)=> { const z = e.target.closest('[data-vbc-agdrop]'); if(z) z.classList.remove('over'); });
+  cOv.addEventListener('drop', (e)=> { const z = e.target.closest('[data-vbc-agdrop]'); if(z){ e.preventDefault(); z.classList.remove('over'); vbcAgAdd(e.dataTransfer.files); } });
+  cOv.addEventListener('click', async (e)=> {
+    const fl = e.target.closest('[data-vb-file]'); if(fl){ e.preventDefault(); vbOpenFile(fl.dataset.vbFile); return; }
+    if(e.target.closest('[data-vbc-agbrowse]')){ const i = document.getElementById('vbc-ag-input'); if(i) i.click(); return; }
+    const agu = e.target.closest('[data-vbc-agunpend]'); if(agu){ vbcAgPending.splice(Number(agu.dataset.vbcAgunpend), 1); vbcAgRefresh(); return; }
+    const agr = e.target.closest('[data-vbc-agrm]');
+    if(agr){
+      if(!confirm('Take this file off the contract? It stays in OneDrive; people just no longer see it here.')) return;
+      const { error } = await db.rpc('vb_remove_contract_file', { p_file_id:Number(agr.dataset.vbcAgrm) });
+      if(error){ showBanner('vbContractBanner', error.message, 'error'); return; }
+      vbcAgFiles = vbcAgFiles.filter(f=> String(f.id) !== agr.dataset.vbcAgrm); vbcAgRefresh(); return;
+    }
     const am = e.target.closest('[data-vbl-addmodel]');
     if(am){ document.getElementById(am.dataset.vblAddmodel || 'vbl-models').insertAdjacentHTML('beforeend', vbModelRowHtml({})); vbMgmtNote(); return; }
     if(e.target.closest('[data-vbl-addline]')){
