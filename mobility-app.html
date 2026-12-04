@@ -5311,6 +5311,10 @@ function vbProcHtml(b, c){
   return h;
 }
 
+// every verifier and approver (and the admin) sees each line against the contract standard; the bidder never does
+function vbStdCompare(){ return !vbIsVendor() && vbCan(vbCur.contract, ['admin', 'verifier', 'verifier2', 'verifier3', 'approver', 'approver2']); }
+function vbReadTitle(items){ return vbStdCompare() ? (vbCombinedShowCert(items) ? 'The bill against the contract standard, with the company certification' : 'The bill against the contract standard') : vbCombinedTitle(items); }
+function vbReadLines(items){ return vbStdCompare() ? vbCertifyTableHtml(items, true) : vbCombinedViewHtml(items); }
 function vbLinesTableHtml(editable, canCertify){
   const { bill:b, contract:c, lines } = vbCur;
   const items = lines.filter(l=> l.kind === 'item');
@@ -5347,13 +5351,13 @@ function vbLinesTableHtml(editable, canCertify){
       + '<tr class="vb-sub"><td><b>Amount for KM up to assured</b></td><td></td><td></td><td class="r"><b id="vb-sub-up">' + vbRs(sumUp) + '</b></td></tr>'
       + '<tr class="vb-sub"><td><b>Amount for extra KM (over assured)</b></td><td></td><td></td><td class="r"><b id="vb-sub-over">' + vbRs(sumOv) + '</b></td></tr>'
       + '<tr class="vb-sub"><td><b>Total taxable amount</b></td><td></td><td></td><td class="r"><b id="vb-sub-all">' + vbRs(sumUp + sumOv) + '</b></td></tr></tbody></table></div>')
-      + (canCertify ? '<div class="pm-section-title">Certify the amounts</div>' + vbCertifyTableHtml(items) : (!editable ? '<div class="pm-section-title">' + vbCombinedTitle(items) + '</div>' + vbCombinedViewHtml(items) : ''))
+      + (canCertify ? '<div class="pm-section-title">Certify the amounts</div>' + vbCertifyTableHtml(items) : (!editable ? '<div class="pm-section-title">' + vbReadTitle(items) + '</div>' + vbReadLines(items) : ''))
       + vbCertAndDedHtml(items, deds, canCertify);
   }
 
   if(vbHasFee(c)) return vbMgmtKmHtml(editable, canCertify, items, deds);
   if(canCertify) return '<div class="pm-section-title">Certify the amounts</div>' + vbCertifyTableHtml(items) + vbCertAndDedHtml(items, deds, canCertify);
-  return (editable ? vbMgmtTable(items, true, false) : vbCombinedViewHtml(items)) + vbCertAndDedHtml(items, deds, canCertify);
+  return (editable ? vbMgmtTable(items, true, false) : vbReadLines(items)) + vbCertAndDedHtml(items, deds, canCertify);
 }
 function vbMgmtTable(items, editable, canCertify){
   const inp = vbNumInputHtml;
@@ -5409,7 +5413,7 @@ function vbCombinedViewHtml(items){
     + (showCert && items.some(l=> l.certified_amount != null && Math.abs(num(l.certified_amount) - num(l.amount)) >= 0.005) ? '<div class="pm-sub" style="margin-top:4px;">Shaded figures are where the company certified something different from the bill; the reason is in the last column.</div>' : '');
 }
 // company review: the contract's standard (company only), what the bidder billed, and what the verifier certifies (quantity and rate)
-function vbCertifyTableHtml(items){
+function vbCertifyTableHtml(items, ro){
   const c = vbCur.contract, std = {}, rule = c.km_rule || null;
   (Array.isArray(c.template) ? c.template : []).forEach(t=> { std[t.key] = t; });
   // standard of the KM-based lines, taken from the contract's rule: assured KM and the rate per KM (and the excess / short rates)
@@ -5424,6 +5428,7 @@ function vbCertifyTableHtml(items){
   }
   const withStd = Object.keys(std).length > 0, num = x=> Number(x) || 0, differs = (x, y)=> Math.abs(num(x) - num(y)) >= 0.005;
   let tStd = 0, tBill = 0, tCert = 0, nDev = 0;
+  const showCert = !ro || vbCombinedShowCert(items);          // read-only: the certified columns appear once the company has certified
   const td = (v, cls)=> '<td class="n' + (cls ? ' ' + cls : '') + '">' + v + '</td>';
   const rows = items.map(l=> {
     const t = std[l.line_key], billed = num(l.qty) > 0, negRate = num(l.rate) < 0;
@@ -5431,30 +5436,32 @@ function vbCertifyTableHtml(items){
     if(dR || dG) nDev++;
     if(t && t.qty != null) tStd += Math.round(num(t.qty) * num(t.rate) * 100) / 100;
     tBill += num(l.amount);
-    const cq = l.certified_qty != null ? l.certified_qty : l.qty, cr = l.certified_rate != null ? l.certified_rate : l.rate;
+    const cq = l.certified_qty != null ? l.certified_qty : l.qty, cr = l.certified_rate != null ? l.certified_rate : l.rate, ca = l.certified_amount != null ? l.certified_amount : l.amount;
     const notes = (dR ? '<span class="pm-chip bad">Rate differs from the contract</span> ' : '') + (dG ? '<span class="pm-chip bad">GST % differs</span> ' : '') + (dQ ? '<span class="pm-chip warn">Qty differs</span> ' : '')
       + (!t && withStd && l.line_key == null ? '<span class="pm-chip warn">Not in the contract</span> ' : '') + (t && !billed && !/^(mf_|km_)/.test(l.line_key || '') ? '<span class="pm-chip">Not billed</span>' : '');
-    return '<tr class="vb-lrow" data-id="' + l.id + '" data-key="' + pmEsc(l.line_key || '') + '" data-qty="' + num(l.qty) + '" data-rate="' + num(l.rate) + '">'
+    return (ro ? '<tr>' : '<tr class="vb-lrow" data-id="' + l.id + '" data-key="' + pmEsc(l.line_key || '') + '" data-qty="' + num(l.qty) + '" data-rate="' + num(l.rate) + '">')
       + '<td>' + pmEsc(l.description) + (l.line_key == null ? ' <span class="pm-chip warn">extra</span>' : '') + '<div class="pm-sub">' + pmEsc(l.unit || '') + '</div></td>'
       + (withStd ? (t ? td(t.qty != null ? vbNum(t.qty) : '—', 'sep') + td(vbRateS(t.rate)) + td(vbNum(t.gst_rate) + '%') : td('—', 'sep') + td('—') + td('—')) : '')
       + td(vbNum(l.qty), 'sep' + (dQ ? ' vb-chg' : '')) + td(vbRateS(l.rate), dR ? 'vb-dev' : '') + td(vbNum(l.gst_rate) + '%', dG ? 'vb-dev' : '') + td(vbRsS(l.amount))
-      + '<td class="n sep">' + vbNumInputHtml('vb-cq', '', cq, 84) + '</td>'
-      + '<td class="n">' + (negRate ? vbRateS(l.rate) : vbNumInputHtml('vb-cr', '', cr, 96)) + '</td>'
-      + '<td class="n vb-camt">' + vbRsS(l.certified_amount != null ? l.certified_amount : l.amount) + '</td>'
-      + '<td><input type="text" class="vb-crem" value="' + pmEsc(l.company_remark || '') + '" placeholder="reason if changed" style="width:160px;"></td>'
+      + (ro ? (showCert ? td(vbNum(cq), 'sep' + (differs(cq, l.qty) ? ' vb-chg' : '')) + td(vbRateS(cr), differs(cr, l.rate) ? 'vb-chg' : '') + td(vbRsS(ca), differs(ca, l.amount) ? 'vb-chg' : '') + '<td>' + pmEsc(l.company_remark || '') + '</td>' : '') : (
+        '<td class="n sep">' + vbNumInputHtml('vb-cq', '', cq, 84) + '</td>'
+        + '<td class="n">' + (negRate ? vbRateS(l.rate) : vbNumInputHtml('vb-cr', '', cr, 96)) + '</td>'
+        + '<td class="n vb-camt">' + vbRsS(l.certified_amount != null ? l.certified_amount : l.amount) + '</td>'
+        + '<td><input type="text" class="vb-crem" value="' + pmEsc(l.company_remark || '') + '" placeholder="reason if changed" style="width:160px;"></td>'))
       + '<td>' + notes + '</td></tr>';
   }).join('');
   tCert = items.reduce((n, l)=> n + num(l.certified_amount != null ? l.certified_amount : l.amount), 0);
   const head = '<thead><tr><th rowspan="2">Line</th>' + (withStd ? '<th colspan="3" class="sep">Contract standard <span class="pm-sub">(company only)</span></th>' : '')
-    + '<th colspan="4" class="sep">Billed by the bidder</th><th colspan="3" class="sep">Certified</th><th rowspan="2">Reason if changed</th><th rowspan="2">Note</th></tr><tr>'
+    + '<th colspan="4" class="sep">Billed by the bidder</th>' + (showCert ? '<th colspan="3" class="sep">' + (ro ? 'Certified by the company' : 'Certified') + '</th><th rowspan="2">' + (ro ? 'Company remark' : 'Reason if changed') + '</th>' : '') + '<th rowspan="2">Note</th></tr><tr>'
     + (withStd ? '<th class="n sep">Qty</th><th class="n">Rate</th><th class="n">GST</th>' : '') + '<th class="n sep">Qty</th><th class="n">Rate</th><th class="n">GST</th><th class="n">Amount</th>'
-    + '<th class="n sep">Qty</th><th class="n">Rate</th><th class="n">Amount</th></tr></thead>';
+    + (showCert ? '<th class="n sep">Qty</th><th class="n">Rate</th><th class="n">Amount</th>' : '') + '</tr></thead>';
   const foot = '<tr class="vb-same"><td><b>Total (excl. GST)</b></td>' + (withStd ? td('', 'sep') + td('') + td('<b>' + vbRs(tStd) + '</b>') : '') + td('', 'sep') + td('') + td('') + td('<b>' + vbRs(tBill) + '</b>')
-    + td('', 'sep') + td('') + td('<b id="vb-ctot">' + vbRs(tCert) + '</b>') + '<td></td><td></td></tr>';
+    + (showCert ? td('', 'sep') + td('') + td('<b' + (ro ? '' : ' id="vb-ctot"') + '>' + vbRs(tCert) + '</b>') + '<td></td>' : '') + '<td></td></tr>';
   return (withStd ? '<div class="pm-meta" style="margin-bottom:6px;">' + (nDev ? '<span class="pm-chip bad">' + nDev + ' line' + (nDev === 1 ? '' : 's') + ' billed at a rate or GST % different from the contract</span>' : '<span class="pm-chip ok">Every billed rate and GST % matches the contract</span>')
       + ' <span class="pm-sub">The contract standard is company-only (the bidder cannot see it). Quantities are the actual headcount / quantities and normally differ.</span></div>' : '')
-    + '<div class="pm-sub" style="margin-bottom:6px;">Certify the <b>quantity and the rate</b> of every line; a reason is needed wherever they differ from the bill. Certified amount = certified quantity × certified rate.</div>'
-    + '<div class="table-wrap"><table class="vb-cmp">' + head + '<tbody id="vb-lines-body">' + rows + foot + '</tbody></table></div>';
+    + (ro ? '' : '<div class="pm-sub" style="margin-bottom:6px;">Certify the <b>quantity and the rate</b> of every line; a reason is needed wherever they differ from the bill. Certified amount = certified quantity × certified rate.</div>')
+    + '<div class="table-wrap"><table class="vb-cmp">' + head + '<tbody' + (ro ? '' : ' id="vb-lines-body"') + '>' + rows + foot + '</tbody></table></div>'
+    + (ro && showCert && items.some(l=> l.certified_amount != null && differs(l.certified_amount, l.amount)) ? '<div class="pm-sub" style="margin-top:4px;">Shaded figures are where the company certified something different from the bill; the reason is in the company remark.</div>' : '');
 }
 // live certified amounts while the verifier types
 function vbCertLive(){
@@ -5686,7 +5693,7 @@ function vbMgmtKmHtml(editable, canCertify, items, deds){
     + '<tr class="vb-sub"><td><b>Management fee for the month</b></td><td></td><td></td><td class="r"><b id="vb-sub-all">' + vbRs(sBase + sOver + sShort) + '</b></td></tr></tbody></table></div>')
     + (canCertify
       ? '<div class="pm-section-title">Certify the amounts</div>' + vbCertifyTableHtml(items)
-      : (!editable ? '<div class="pm-section-title">' + vbCombinedTitle(items) + '</div>' + vbCombinedViewHtml(items)
+      : (!editable ? '<div class="pm-section-title">' + vbReadTitle(items) + '</div>' + vbReadLines(items)
         : (vbIsFee(b) ? '' : '<div class="pm-section-title">Manpower and other monthly lines</div>' + vbMgmtTable(lineItems, editable, false))))
     + vbCertAndDedHtml(items, deds, canCertify);
 }
