@@ -4794,7 +4794,7 @@ function vbBoardPos(b, c){
     default: return { idx:12 };
   }
 }
-// the date of each step (Not started: a tick only; Draft and Submitted: the date the bidder submitted it; the rest: when that person completed it; bill columns; the payment date comes from the payments, loaded when the board is first shown)
+// the date of each step (Not started: a tick only; Draft and Submitted: the date the bidder submitted it; the rest: when that person completed it, with the days taken from the step before; bill columns; the payment date comes from the payments, loaded when the board is first shown)
 let vbBoardPays = null, vbBoardPaysLoading = false;
 async function vbBoardLoadPays(){
   if(vbBoardPays || vbBoardPaysLoading) return;
@@ -4821,8 +4821,13 @@ function vbBoardHtml(rows, mon, extra){
   const skipped = (i, c, b)=> !!b && ((i === 4 && !vbHasV2(c) && !b.ver2_by) || (i === 5 && !vbHasV3(c) && !b.ver3_by) || (i === 7 && !vbHasApprover2(c)) || (i === 8 && !c.grn_user_id && !b.grn_no) || (i === 9 && !c.booker_id && !b.booking_no) || (i === 10 && !c.sap_payer_id && !b.sap_pay_no));
   const body = items.map((it, k)=> {
     const { b, c } = it, pos = vbBoardPos(b, c);
-    const cells = VB_BOARD_COLS.map((col, i)=> i < pos.idx ? '<td class="vbb g">' + (skipped(i, c, b) ? 'skipped' : (vbBoardDate(i, b) ? fmtDate(vbBoardDate(i, b)) : '✓')) + '</td>'
-      : i === pos.idx ? '<td class="vbb r" title="' + pmEsc(col + ' — ' + pos.who + (pos.note ? ' (' + pos.note + ')' : '')) + '">' + pmEsc(pos.who) + (pos.note ? '<small>' + pmEsc(pos.note) + '</small>' : '') + '</td>'
+    const ds = VB_BOARD_COLS.map((col, i)=> vbBoardDate(i, b));
+    // the date the bill reached this step = when the step before it (that was not skipped) was completed
+    const prevOf = i=> { for(let j = i - 1; j >= 1; j--){ if(ds[j] && !skipped(j, c, b)) return ds[j]; } return b && b.created_at; };
+    const gap = (a, z)=> { const x = new Date(a), y = new Date(z); if(!a || isNaN(x) || isNaN(y)) return null; return Math.max(0, Math.round((new Date(y.getFullYear(), y.getMonth(), y.getDate()) - new Date(x.getFullYear(), x.getMonth(), x.getDate())) / 86400000)); };
+    const dTxt = (n, wait)=> n == null ? '' : '<small>' + (n === 0 ? (wait ? 'today' : 'same day') : n + (n === 1 ? ' day' : ' days') + (wait ? ' waiting' : '')) + '</small>';
+    const cells = VB_BOARD_COLS.map((col, i)=> i < pos.idx ? '<td class="vbb g">' + (skipped(i, c, b) ? 'skipped' : (ds[i] ? fmtDate(ds[i]) + (i > 0 ? dTxt(gap(prevOf(i), ds[i]), false) : '') : '✓')) + '</td>'
+      : i === pos.idx ? '<td class="vbb r" title="' + pmEsc(col + ' — ' + pos.who + (pos.note ? ' (' + pos.note + ')' : '')) + '">' + pmEsc(pos.who) + (pos.note ? '<small>' + pmEsc(pos.note) + '</small>' : '') + (b ? dTxt(gap(pos.note && b.query_at ? b.query_at : prevOf(i), new Date()), true) : '') + '</td>'
       : '<td class="vbb"></td>').join('');
     const sub = b ? '<div class="pm-sub">' + pmEsc(b.bill_no) + '</div>' + vbKindLine(b)
       : '<div class="pm-sub">No ' + (it.fee ? 'management fee ' : '') + 'bill yet</div>';
