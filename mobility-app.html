@@ -5691,6 +5691,29 @@ function vbCertLive(){
     tot += amt;
   });
   const el = document.getElementById('vb-ctot'); if(el) el.textContent = vbRs(tot);
+  vbSummaryLive();
+}
+// the Amounts box follows what the verifier types (certified quantity / rate, deductions, TDS) before anything is saved; the server works out the same figures on Save
+function vbSummaryLive(){
+  const box = document.getElementById('vb-amounts'), body = document.getElementById('vbBillBody');
+  if(!box || !body || !vbCur || !document.getElementById('vb-ded-rows')) return;
+  const { bill:b, contract:c, lines } = vbCur, r2 = x=> Math.round(x * 100) / 100;
+  let tax = 0, gst = 0;
+  lines.filter(l=> l.kind === 'item').forEach(l=> {
+    const tr = body.querySelector('#vb-lines-body .vb-lrow[data-id="' + l.id + '"]');
+    let amt = l.certified_amount != null ? Number(l.certified_amount) : Number(l.amount);
+    if(tr && tr.querySelector('.vb-cq')){
+      const cqEl = tr.querySelector('.vb-cq'), crEl = tr.querySelector('.vb-cr');
+      const cq = cqEl.value.trim() === '' ? Number(l.qty) : vbVal(cqEl.value), cr = crEl ? (crEl.value.trim() === '' ? Number(l.rate) : vbVal(crEl.value)) : Number(l.rate);
+      amt = r2(cq * cr);
+    } else if(tr && tr.querySelector('.vb-cert')){ const v = tr.querySelector('.vb-cert').value; amt = v.trim() === '' ? Number(l.amount) : vbVal(v); }
+    tax += amt; gst += r2(amt * Number(l.gst_rate || 0) / 100);
+  });
+  tax = r2(tax); gst = r2(gst);
+  const ded = r2([...body.querySelectorAll('.vb-ded-amt')].reduce((n, e)=> n + vbVal(e.value), 0));
+  const tdsEl = document.getElementById('vb-tds'), tds = tdsEl && tdsEl.value.trim() !== '' ? vbVal(tdsEl.value) : r2(tax * Number(c.tds_rate || 0) / 100);
+  if(tdsEl && tdsEl.value.trim() === '') tdsEl.placeholder = vbNum(tds);
+  box.innerHTML = vbAmountsHtml(Object.assign({}, b, { certified_taxable:tax, certified_gst:gst, deductions:ded, tds_amount:tds, net_payable:r2(tax + gst - ded - tds) }), true);
 }
 
 // ---- documents ticked "Verified" by the reviewer (mandatory before the bill goes on to approval) ----
@@ -5770,7 +5793,7 @@ function vbRenderBill(){
   const vendorSide = vbIsVendor();
   const editable = vendorSide && (b.status === 'draft' || b.status === 'query');
   const reviewer = !vendorSide && vbCan(c, ['admin', 'verifier', 'approver']);
-  const canCertify = !vendorSide && ((['under_review', 'verified'].indexOf(b.status) >= 0 && vbCan(c, ['admin', 'verifier', 'approver'])) || ((b.status === 'verified1' || b.status === 'verified2') && vbCan(c, vbTurnRoles(b.status))));      // Verifier 1 (and Approver 1), and Verifier 2 / 3 on their turn, certify the amounts and add deductions
+  const canCertify = !vendorSide && ((['under_review', 'verified'].indexOf(b.status) >= 0 && vbCan(c, ['admin', 'verifier', 'approver'])) || ((b.status === 'verified1' || b.status === 'verified2' || b.status === 'approved1') && vbCan(c, vbTurnRoles(b.status))));      // Verifier 1 and Approver 1, and Verifier 2 / 3 / Approver 2 on their turn, certify the amounts and add deductions
   const canVerifyHere = !vendorSide && (b.status === 'verified1' || b.status === 'verified2') && vbCan(c, vbTurnRoles(b.status));          // Verifier 2 / 3: see the certified table, tick their documents, verify or query
   const isPayer = !vendorSide && vbCan(c, ['admin', 'payer']);
   const ps = vbProcStage(b);
@@ -6261,7 +6284,7 @@ function attachBillsEvents(){
     }
     const rr = t.closest('[data-vb-rmrow]'); if(rr){ rr.closest('tr').remove(); vbLiveTotals(); return; }
     if(t.closest('[data-vb-addded]')){ document.getElementById('vb-ded-rows').insertAdjacentHTML('beforeend', vbDedRowHtml('', '', '')); return; }
-    const rd = t.closest('[data-vb-rmded]'); if(rd){ rd.closest('.vb-ded-row').remove(); return; }
+    const rd = t.closest('[data-vb-rmded]'); if(rd){ rd.closest('.vb-ded-row').remove(); vbCertLive(); return; }
     const vd = t.closest('[data-vb-void]');
     if(vd){
       const reason = prompt('Why is this payment entry being cancelled?', '');
@@ -6271,7 +6294,7 @@ function attachBillsEvents(){
       await vbRefreshBill();
     }
   });
-  overlay.addEventListener('input', (e)=> { if(e.target.classList.contains('vb-n')) vbFormatTyped(e.target); if(e.target.closest('.vb-table')) vbLiveTotals(); if(e.target.classList.contains('vb-cq') || e.target.classList.contains('vb-cr')) vbCertLive(); });
+  overlay.addEventListener('input', (e)=> { if(e.target.classList.contains('vb-n')) vbFormatTyped(e.target); if(e.target.closest('.vb-table')) vbLiveTotals(); if(e.target.classList.contains('vb-cq') || e.target.classList.contains('vb-cr') || e.target.classList.contains('vb-cert') || e.target.classList.contains('vb-ded-amt') || e.target.id === 'vb-tds') vbCertLive(); });
   overlay.addEventListener('change', (e)=> {
     if(e.target.id === 'vb-mgmt-sep'){ document.querySelectorAll('.vb-km').forEach(i=> { i.disabled = e.target.checked; if(e.target.checked) i.value = '0'; }); vbLiveTotals(); return; }
     if(e.target.classList.contains('vb-dcheck') || (e.target.classList.contains('vb-dnote') && e.target.closest('tr').querySelector('.vb-dcheck').checked)){ vbSaveDocCheck(e.target.closest('tr')); return; }
