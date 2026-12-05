@@ -1141,6 +1141,7 @@ th.ts-h:hover{ color:var(--accent); }
         <div class="nav-link" data-view="tendersView">Vendor Tenders</div>
         <div class="nav-link" data-view="projectsView">Projects<span class="nav-badge" id="pmNavBadge" style="display:none;"></span></div>
         <div class="nav-link" data-view="billsView" id="navBills" style="display:none;">Vendor Bills<span class="nav-badge" id="vbNavBadge" style="display:none;"></span></div>
+        <div class="nav-link" data-view="customerInvView" id="navCI" style="display:none;">Customer Invoices<span class="nav-badge" id="ciNavBadge" style="display:none;"></span></div>
         <div class="nav-link" data-view="insuranceMgmtView" id="navIM" style="display:none;">Insurance Mgnt<span class="nav-badge" id="imNavBadge" style="display:none;"></span></div>
       </div>
     </div>
@@ -1442,6 +1443,18 @@ th.ts-h:hover{ color:var(--accent); }
       <div id="vbStaffBody"></div>
     </div>
 
+    <!-- ---------- CUSTOMER INVOICES (the company's invoices to the Authority, five levels) ---------- -->
+    <div id="customerInvView" class="view">
+      <div class="pm-toolbar">
+        <div class="pm-seg">
+          <button class="btn small active" data-ci-tab="invoices">Invoices</button>
+          <button class="btn small" data-ci-tab="setup" style="display:none;">Customer set-up</button>
+        </div>
+        <div class="pm-toolbar-right"><button class="btn small primary" id="ciStartBtn" style="display:none;">▶ Start the month</button> <button class="btn small" id="ciRefreshBtn">↻ Refresh</button></div>
+      </div>
+      <div id="ciBody"></div>
+    </div>
+
     <!-- ---------- INSURANCE MGNT ---------- -->
     <div id="insuranceMgmtView" class="view">
       <div id="imBanner" class="banner"></div>
@@ -1730,6 +1743,43 @@ th.ts-h:hover{ color:var(--accent); }
     <div class="field"><label id="vbNewBillText">Which month is this bill for?</label><select id="vbNewBillSelect"></select></div>
     <div class="pm-sub" id="vbNewBillNote" style="display:none; margin-bottom:12px;">Only months you billed with “Management fee bill will be submitted separately” are listed, and only until their management fee bill has been raised. It carries the final KM and its own invoice; the manpower lines are already on the monthly bill.</div>
     <button class="btn primary" id="vbNewBillCreateBtn" style="width:100%; justify-content:center; padding:11px;">Start the bill</button>
+  </div>
+</div>
+
+<!-- ---------- CUSTOMER INVOICES: invoice window, depot set-up, start the month ---------- -->
+<div id="ciBillOverlay" class="modal-overlay" style="display:none;">
+  <div class="modal-box modal-box-wide" style="max-width:1400px; width:97vw;">
+    <div class="modal-header">
+      <div class="panel-title" style="border:none; margin:0; padding:0;" id="ciBillTitle">Invoice</div>
+      <button class="btn small" id="ciBillCloseBtn">✕ Close</button>
+    </div>
+    <div id="ciBillBanner" class="banner"></div>
+    <div id="ciBillBody"></div>
+  </div>
+</div>
+<div id="ciContractOverlay" class="modal-overlay" style="display:none;">
+  <div class="modal-box modal-box-wide">
+    <div class="modal-header">
+      <div class="panel-title" style="border:none; margin:0; padding:0;" id="ciContractTitle">Customer set-up</div>
+      <button class="btn small" id="ciContractCloseBtn">✕ Close</button>
+    </div>
+    <div id="ciContractBanner" class="banner"></div>
+    <div id="ciContractBody"></div>
+    <button class="btn primary" id="ciContractSaveBtn" style="width:100%; justify-content:center; padding:11px; margin-top:10px;">Add the depot</button>
+  </div>
+</div>
+<div id="ciNewOverlay" class="modal-overlay" style="display:none;">
+  <div class="modal-box" style="max-width:460px;">
+    <div class="modal-header">
+      <div class="panel-title" style="border:none; margin:0; padding:0;">Start the month</div>
+      <button class="btn small" id="ciNewCloseBtn">✕ Close</button>
+    </div>
+    <div id="ciNewBanner" class="banner"></div>
+    <div class="field"><label>Month to invoice</label><input type="month" id="ciNewMonth"></div>
+    <div class="field"><label>Depot</label><select id="ciNewContract"></select></div>
+    <button class="btn primary" id="ciNewOneBtn" style="width:100%; justify-content:center; padding:11px;">Start this depot</button>
+    <button class="btn" id="ciNewAllBtn" style="width:100%; justify-content:center; padding:11px; margin-top:8px; display:none;">Start every depot that has no invoice for the month yet</button>
+    <div class="pm-sub" style="margin-top:8px;">Starting a depot opens Level 1 (KM reconciliation) for that month. If the depot already has an invoice for the month, a supplementary one is added.</div>
   </div>
 </div>
 
@@ -2980,6 +3030,7 @@ const GOVERNABLE_TABS = [
   { key:'tendersView', label:'Vendor Tenders' },
   { key:'projectsView', label:'Projects' },
   { key:'billsView', label:'Vendor Bills' },
+  { key:'customerInvView', label:'Customer Invoices' },
   { key:'insuranceMgmtView', label:'Insurance Mgnt (quotes, policies, claims)' }
 ];
 const DEFAULT_VISIBLE_TABS = ['dashboardView', 'timeAnalysisView', 'newTaskView', 'lettersView'];
@@ -5719,7 +5770,7 @@ function vbRenderBill(){
   const vendorSide = vbIsVendor();
   const editable = vendorSide && (b.status === 'draft' || b.status === 'query');
   const reviewer = !vendorSide && vbCan(c, ['admin', 'verifier', 'approver']);
-  const canCertify = !vendorSide && ['under_review', 'verified'].indexOf(b.status) >= 0 && vbCan(c, ['admin', 'verifier', 'approver']);      // Verifier 1 (and Approver 1) certify the amounts
+  const canCertify = !vendorSide && ((['under_review', 'verified'].indexOf(b.status) >= 0 && vbCan(c, ['admin', 'verifier', 'approver'])) || ((b.status === 'verified1' || b.status === 'verified2') && vbCan(c, vbTurnRoles(b.status))));      // Verifier 1 (and Approver 1), and Verifier 2 / 3 on their turn, certify the amounts and add deductions
   const canVerifyHere = !vendorSide && (b.status === 'verified1' || b.status === 'verified2') && vbCan(c, vbTurnRoles(b.status));          // Verifier 2 / 3: see the certified table, tick their documents, verify or query
   const isPayer = !vendorSide && vbCan(c, ['admin', 'payer']);
   const ps = vbProcStage(b);
@@ -6338,6 +6389,640 @@ function attachBillsEvents(){
   document.getElementById('vpBackBtn').addEventListener('click', ()=> vbLeaveBidderMode());
   document.getElementById('vbNewBillCloseBtn').addEventListener('click', ()=> { document.getElementById('vbNewBillOverlay').style.display = 'none'; });
   document.getElementById('vbNewBillCreateBtn').addEventListener('click', vbCreateNewBill);
+}
+
+// ==================== CUSTOMER INVOICES ====================
+// The company's own invoice to the Authority (customer), one cycle per depot per month, in five levels:
+//   1 KM reconciliation with the Authority -> 2 invoice made in SAP and uploaded (figures read from it) -> 3 submission to the Authority (acknowledgement)
+//   -> 4 collection (receipts) -> 5 deductions and reconciliation (penalty / TDS / hold / other, payment advice) -> closed.
+// Who does each level is chosen per depot (customer contract set-up, admin). All writes go through database functions (ci_*); supabase-customer-invoices.sql.
+let ciAvailable = true, ciContracts = [], ciInvoices = [], ciRec = {}, ciDed = {}, ciAdvice = new Set(), ciTab = 'invoices', ciCur = null, ciSetup = null, ciExtract = null;
+let ciFilter = { kpi:'', contract:'', status:'', month:'', q:'' };
+const CI_LEVELS = [
+  { n:1, key:'l1', status:'km_reco',        field:'l1_id', label:'KM reconciliation', short:'Level 1', hint:'reconciles the month\'s KMs with the Authority and gives the final KMs to bill' },
+  { n:2, key:'l2', status:'invoicing',      field:'l2_id', label:'Invoice in SAP',    short:'Level 2', hint:'makes the invoice in SAP and uploads it; the figures are read from it' },
+  { n:3, key:'l3', status:'submission',     field:'l3_id', label:'Submission',        short:'Level 3', hint:'submits the invoice to the Authority and uploads the acknowledgement' },
+  { n:4, key:'l4', status:'collection',     field:'l4_id', label:'Collection',        short:'Level 4', hint:'records the money received against the invoice' },
+  { n:5, key:'l5', status:'reconciliation', field:'l5_id', label:'Reconciliation',    short:'Level 5', hint:'records the deductions, reconciles the invoice with the payment and uploads the payment advice' }
+];
+const CI_STATUS = {
+  km_reco:{ label:'Level 1 · KM reco', cls:'duesoon' }, invoicing:{ label:'Level 2 · Invoice', cls:'pending_review' }, submission:{ label:'Level 3 · Submission', cls:'pending_review' },
+  collection:{ label:'Level 4 · Collection', cls:'pending_review' }, reconciliation:{ label:'Level 5 · Reconciliation', cls:'pending_review' }, closed:{ label:'Closed', cls:'ontrack' }, cancelled:{ label:'Cancelled', cls:'closed' }
+};
+const CI_DED_KINDS = { penalty:'Penalty deducted', tds:'TDS deducted', hold:'Amount held by the customer', other:'Other deduction' };
+const ciContract = id=> ciContracts.find(c=> c.id === id) || null;
+const ciInv = id=> ciInvoices.find(i=> i.id === id) || null;
+const ciLevelOf = i=> CI_LEVELS.find(l=> l.status === i.status) || null;
+function ciRolesOf(c){
+  const me = myProfile && myProfile.id, r = [];
+  if(!c || !myProfile) return r;
+  if(myProfile.is_admin) r.push('admin');
+  CI_LEVELS.forEach(l=> { if(c[l.field] && c[l.field] === me) r.push(l.key); });
+  return r;
+}
+const ciCan = (c, roles)=> { const r = ciRolesOf(c); return roles.some(x=> r.indexOf(x) >= 0); };
+const ciHasRole = ()=> ciContracts.some(c=> ciRolesOf(c).length);
+function ciNeedsMe(i){                                     // is the next move on this invoice mine (or an admin's, when nobody is chosen)?
+  const l = ciLevelOf(i), c = ciContract(i.contract_id); if(!l || !c) return false;
+  const r = ciRolesOf(c);
+  return r.indexOf(l.key) >= 0 || (r.indexOf('admin') >= 0 && !c[l.field]);
+}
+const ciTotal = i=> Number(i.inv_total) || 0;
+const ciRecOf = i=> ciRec[i.id] || 0;
+const ciDedOf = i=> ciDed[i.id] || 0;
+const ciAdviceMissing = i=> ['collection', 'reconciliation', 'closed'].indexOf(i.status) >= 0 && ciRecOf(i) > 0 && !ciAdvice.has(i.id);      // money is in, the payment advice is not
+function ciWhoAt(i){ const l = ciLevelOf(i), c = ciContract(i.contract_id); return l && c ? (c[l.field] ? pmWho(c[l.field]) : 'Admin') : ''; }
+function ciStatusChip(i){ const s = CI_STATUS[i.status] || { label:i.status, cls:'draft' }; return '<span class="badge ' + s.cls + '">' + s.label + '</span>'; }
+const ciFmtKm = n=> n == null || n === '' ? '—' : vbNum(n) + ' KM';
+// the day a level was last completed (how long the invoice has been where it is)
+function ciSince(i){ const t = [i.l1_at, i.l2_at, i.l3_at, i.l4_at, i.l5_at].filter(Boolean).sort().pop() || i.created_at; return Math.max(0, Math.round((Date.now() - new Date(t).getTime()) / 86400000)); }
+
+async function ciLoad(){
+  const c = await db.from('ci_contracts').select('*').order('depot_name');
+  if(c.error){ ciAvailable = false; ciContracts = []; ciInvoices = []; return false; }          // supabase-customer-invoices.sql not run yet
+  const i = await db.from('ci_invoices').select('*').order('period_month', { ascending:false }).order('id', { ascending:false });
+  if(i.error) throw i.error;
+  ciContracts = c.data || []; ciInvoices = i.data || []; ciAvailable = true;
+  try{
+    const [rc, dd, fl] = await Promise.all([
+      vbMisFetchAll(()=> db.from('ci_receipts').select('id,invoice_id,amount,voided').order('id')),
+      vbMisFetchAll(()=> db.from('ci_deductions').select('id,invoice_id,amount').order('id')),
+      vbMisFetchAll(()=> db.from('ci_files').select('id,invoice_id,kind,url').eq('kind', 'payment_advice').order('id'))
+    ]);
+    ciRec = {}; rc.filter(x=> !x.voided).forEach(x=> { ciRec[x.invoice_id] = (ciRec[x.invoice_id] || 0) + Number(x.amount); });
+    ciDed = {}; dd.forEach(x=> { ciDed[x.invoice_id] = (ciDed[x.invoice_id] || 0) + Number(x.amount); });
+    ciAdvice = new Set(fl.filter(x=> x.url).map(x=> x.invoice_id));
+  }catch(e){ console.warn('customer invoices (amounts):', e); }
+  ciUpdateBadge();
+  return true;
+}
+function ciUpdateBadge(){
+  const badge = document.getElementById('ciNavBadge'); if(!badge) return;
+  const n = ciInvoices.filter(ciNeedsMe).length;
+  badge.style.display = n ? 'inline-flex' : 'none'; badge.textContent = n;
+}
+
+// ---------- the list ----------
+function ciRender(){
+  const box = document.getElementById('ciBody'); if(!box) return;
+  const isAdm = !!(myProfile && myProfile.is_admin);
+  document.querySelectorAll('[data-ci-tab]').forEach(b=> b.classList.toggle('active', b.dataset.ciTab === ciTab));
+  document.querySelector('[data-ci-tab="setup"]').style.display = isAdm ? '' : 'none';
+  const canStart = isAdm || ciContracts.some(c=> ciRolesOf(c).indexOf('l1') >= 0);
+  document.getElementById('ciStartBtn').style.display = canStart ? '' : 'none';
+  if(!ciAvailable){ box.innerHTML = '<div class="empty-state">Customer invoices are not available yet.' + (isAdm ? ' Run <b>supabase-customer-invoices.sql</b> in the Supabase SQL Editor first.' : '') + '</div>'; return; }
+  if(ciTab === 'setup' && isAdm){ ciRenderSetup(box); return; }
+
+  const live = ciInvoices.filter(i=> i.status !== 'cancelled');
+  const cnt = k=> live.filter(i=> i.status === k).length;
+  const outstanding = list=> list.reduce((n, i)=> n + Math.max(0, ciTotal(i) - ciRecOf(i) - ciDedOf(i)), 0);
+  const cards = [['me', 'Needs my action', live.filter(ciNeedsMe).length, 'accent'], ['km_reco', 'Level 1 · KM reco', cnt('km_reco'), 'duesoon'], ['invoicing', 'Level 2 · Invoice', cnt('invoicing'), 'pending'],
+    ['submission', 'Level 3 · Submission', cnt('submission'), 'pending'], ['collection', 'Level 4 · Collection', cnt('collection'), 'duesoon'], ['reconciliation', 'Level 5 · Reconciliation', cnt('reconciliation'), 'pending'],
+    ['closed', 'Closed', cnt('closed'), 'ontrack'], ['advice', 'Payment advice awaited', live.filter(ciAdviceMissing).length, 'overdue']];
+  const kpiHtml = '<div class="kpi-row" style="grid-template-columns:repeat(auto-fit,minmax(140px,1fr));">' + cards.map(c=>
+    '<div class="kpi ' + (c[3] === 'accent' ? 'total' : c[3]) + (ciFilter.kpi === c[0] ? ' vb-kpi-on' : '') + '" data-ci-kpi="' + c[0] + '" style="cursor:pointer;"><div class="kpi-label">' + c[1] + '</div><div class="kpi-value">' + c[2] + '</div>'
+    + (c[0] === 'collection' ? '<div class="kpi-sub">' + vbRs(outstanding(live.filter(i=> i.status === 'collection'))) + ' to collect</div>' : '')
+    + (c[0] === 'reconciliation' ? '<div class="kpi-sub">' + vbRs(outstanding(live.filter(i=> i.status === 'reconciliation'))) + ' unexplained</div>' : '') + '</div>').join('') + '</div>';
+
+  const months = [...new Set(ciInvoices.map(i=> String(i.period_month).slice(0, 7)))].sort().reverse();
+  const q = ciFilter.q.toLowerCase();
+  const rows = ciInvoices.filter(i=> {
+    const c = ciContract(i.contract_id) || {};
+    if(i.status === 'cancelled' && ciFilter.status !== 'cancelled') return false;
+    if(ciFilter.kpi === 'me' && !ciNeedsMe(i)) return false;
+    if(ciFilter.kpi === 'advice' ? !ciAdviceMissing(i) : (ciFilter.kpi && ciFilter.kpi !== 'me' && i.status !== ciFilter.kpi)) return false;
+    if(ciFilter.contract && String(i.contract_id) !== ciFilter.contract) return false;
+    if(ciFilter.status && i.status !== ciFilter.status) return false;
+    if(ciFilter.month && String(i.period_month).slice(0, 7) !== ciFilter.month) return false;
+    if(q && ((c.customer_name || '') + ' ' + (c.depot_name || '') + ' ' + i.ref_no + ' ' + (i.inv_number || '')).toLowerCase().indexOf(q) < 0) return false;
+    return true;
+  }).sort((a, b)=> (ciNeedsMe(b) - ciNeedsMe(a)) || String(b.period_month).localeCompare(String(a.period_month)) || String(ciContract(a.contract_id).depot_name).localeCompare(String(ciContract(b.contract_id).depot_name)));
+  const contractOpts = '<option value="">All depots</option>' + ciContracts.map(c=> '<option value="' + c.id + '"' + (String(c.id) === ciFilter.contract ? ' selected' : '') + '>' + pmEsc(c.depot_name + ' — ' + c.customer_name) + '</option>').join('');
+  const statusOpts = '<option value="">Any status</option>' + Object.keys(CI_STATUS).map(k=> '<option value="' + k + '"' + (k === ciFilter.status ? ' selected' : '') + '>' + CI_STATUS[k].label + '</option>').join('');
+  const monthOpts = '<option value="">All months</option>' + months.map(m=> '<option value="' + m + '"' + (m === ciFilter.month ? ' selected' : '') + '>' + vbMonth(m + '-01') + '</option>').join('');
+  const tbl = rows.length ? '<div class="table-wrap"><table><thead><tr><th>Invoice cycle</th><th>Depot / customer</th><th>Month</th><th style="text-align:right;">KM reconciled</th><th>Invoice</th><th style="text-align:right;">Invoice total</th><th style="text-align:right;">Received</th><th>Status</th><th>With</th><th>Days here</th><th></th></tr></thead><tbody>'
+    + rows.map(i=> {
+      const c = ciContract(i.contract_id) || {};
+      const kmDiff = i.inv_km != null && i.km_reco != null && Math.abs(Number(i.inv_km) - Number(i.km_reco)) > 0.005;
+      return '<tr data-ci-open="' + i.id + '" style="cursor:pointer;"><td style="font-family:\'IBM Plex Mono\',monospace; font-size:12px;">' + pmEsc(i.ref_no) + (i.supplementary ? ' <span class="pm-chip">Supplementary</span>' : '') + '</td>'
+        + '<td><b>' + pmEsc(c.depot_name || '—') + '</b><div class="pm-sub">' + pmEsc(c.customer_name || '') + '</div></td><td>' + vbMonth(i.period_month) + '</td>'
+        + '<td style="text-align:right;">' + (i.km_reco != null ? vbNum(i.km_reco) : '—') + (kmDiff ? '<div class="pm-sub" style="color:var(--overdue);">invoice ' + (Number(i.inv_km) > Number(i.km_reco) ? '+' : '') + vbNum(Number(i.inv_km) - Number(i.km_reco)) + ' KM</div>' : '') + '</td>'
+        + '<td>' + pmEsc(i.inv_number || '—') + '<div class="pm-sub">' + (i.inv_date ? fmtDate(i.inv_date) : '') + '</div></td>'
+        + '<td style="text-align:right;">' + (i.inv_total != null ? vbRs(i.inv_total) : '—') + '</td><td style="text-align:right;">' + (ciRecOf(i) ? vbRs(ciRecOf(i)) : '—') + '</td>'
+        + '<td>' + ciStatusChip(i) + (ciNeedsMe(i) ? ' <span class="pm-chip warn">your move</span>' : '') + (ciAdviceMissing(i) ? ' <span class="pm-chip bad">Advice awaited</span>' : '') + '</td>'
+        + '<td class="pm-sub">' + pmEsc(ciWhoAt(i)) + '</td><td class="pm-sub">' + (['closed', 'cancelled'].indexOf(i.status) >= 0 ? '' : ciSince(i) + ' d') + '</td>'
+        + '<td><button type="button" class="btn small" data-ci-open="' + i.id + '">Open</button></td></tr>';
+    }).join('') + '</tbody></table></div>'
+    : '<div class="empty-state">' + (ciInvoices.length ? 'No invoices match this view.' : (ciContracts.length ? 'No invoice cycle has been started yet. Use “Start the month”.' : 'No customer contract has been set up yet.' + (isAdm ? ' Open “Customer set-up” to add the depots.' : ''))) + '</div>';
+  box.innerHTML = kpiHtml
+    + '<div class="filter-bar" style="margin-bottom:12px;"><div class="filter-group"><label>Depot</label><select class="filter-input" id="cifContract">' + contractOpts + '</select></div>'
+    + '<div class="filter-group"><label>Month</label><select class="filter-input" id="cifMonth">' + monthOpts + '</select></div>'
+    + '<div class="filter-group"><label>Status</label><select class="filter-input" id="cifStatus">' + statusOpts + '</select></div>'
+    + '<div class="filter-group grow"><label>Search</label><input type="text" class="filter-input" id="cifQ" placeholder="Depot, customer, cycle no., invoice no." value="' + pmEsc(ciFilter.q) + '"></div>'
+    + (ciFilter.kpi || ciFilter.contract || ciFilter.status || ciFilter.month || ciFilter.q ? '<button type="button" class="btn small" id="cifClear" style="align-self:flex-end;">✕ Clear</button>' : '') + '</div>' + tbl;
+}
+
+// ---------- set-up (admin): one customer contract per depot, with the five people ----------
+function ciRenderSetup(box){
+  const rows = ciContracts.map(c=> '<tr><td><b>' + pmEsc(c.depot_name) + '</b><div class="pm-sub">' + pmEsc(c.contract_ref || '') + '</div></td><td>' + pmEsc(c.customer_name) + '<div class="pm-sub">' + pmEsc(c.customer_gstin || '') + '</div></td>'
+    + '<td style="text-align:right;">' + (c.rate_per_km != null ? vbRs(c.rate_per_km) : '—') + '</td>'
+    + CI_LEVELS.map(l=> '<td>' + (c[l.field] ? pmEsc(pmWho(c[l.field])) : '<span class="pm-chip bad">not chosen</span>') + '</td>').join('')
+    + '<td>' + (c.status === 'active' ? '<span class="badge ontrack">Active</span>' : '<span class="badge closed">Closed</span>') + '</td><td><button type="button" class="btn small" data-ci-editc="' + c.id + '">Edit</button></td></tr>').join('');
+  box.innerHTML = '<div style="margin-bottom:10px;"><button type="button" class="btn small primary" data-ci-addc>+ Add a depot / customer</button></div>'
+    + (ciContracts.length ? '<div class="table-wrap"><table><thead><tr><th>Depot</th><th>Customer (Authority)</th><th style="text-align:right;">Rate / KM</th>' + CI_LEVELS.map(l=> '<th>' + l.short + '<div class="pm-sub" style="text-transform:none; letter-spacing:0;">' + l.label + '</div></th>').join('') + '<th>Status</th><th></th></tr></thead><tbody>' + rows + '</tbody></table></div>'
+      : '<div class="empty-state">No depot has been set up for customer invoices yet.</div>');
+}
+function ciOpenSetup(id){
+  const c = id ? ciContract(id) : null, staff = pmStaff();
+  const opts = sel=> '<option value="">— not chosen (an admin acts) —</option>' + staff.map(p=> '<option value="' + p.id + '"' + (p.id === sel ? ' selected' : '') + '>' + pmEsc(p.display_name) + '</option>').join('');
+  ciSetup = { id:id || null };
+  document.getElementById('ciContractTitle').textContent = c ? 'Customer set-up — ' + c.depot_name : 'Add a depot for customer invoices';
+  document.getElementById('ciContractBanner').style.display = 'none';
+  document.getElementById('ciContractBody').innerHTML =
+    '<div class="row2"><div class="field"><label>Depot</label>' + masterSelectHtml('depot', 'cic-depot', c ? c.depot_name : '') + '</div>'
+    + '<div class="field"><label>Customer (Authority) name</label><input type="text" id="cic-customer" value="' + pmEsc(c ? c.customer_name : '') + '"></div></div>'
+    + '<div class="row2"><div class="field"><label>Customer GSTIN <span style="text-transform:none; letter-spacing:0;">(optional)</span></label><input type="text" id="cic-gstin" value="' + pmEsc(c && c.customer_gstin || '') + '"></div>'
+    + '<div class="field"><label>Agreement / contract ref. <span style="text-transform:none; letter-spacing:0;">(optional)</span></label><input type="text" id="cic-ref" value="' + pmEsc(c && c.contract_ref || '') + '"></div></div>'
+    + '<div class="row2"><div class="field"><label>Rate per KM <span style="text-transform:none; letter-spacing:0;">(₹ excl. GST, optional: an invoice at a different rate is flagged)</span></label>' + vbNumInputHtml('', 'id="cic-rate"', c ? c.rate_per_km : '', 140) + '</div>'
+    + '<div class="field"><label>GST %</label>' + vbNumInputHtml('', 'id="cic-gst"', c ? c.gst_rate : 18, 90) + '</div></div>'
+    + '<div class="row2"><div class="field"><label>Starts</label><input type="date" id="cic-start" value="' + (c ? c.start_date : vbToday().slice(0, 8) + '01') + '"></div>'
+    + '<div class="field"><label>Ends <span style="text-transform:none; letter-spacing:0;">(optional)</span></label><input type="date" id="cic-end" value="' + (c && c.end_date || '') + '"></div></div>'
+    + (c ? '<div class="field"><label>Status</label><select id="cic-status"><option value="active"' + (c.status === 'active' ? ' selected' : '') + '>Active</option><option value="closed"' + (c.status === 'closed' ? ' selected' : '') + '>Closed (no new invoices)</option></select></div>' : '')
+    + '<div class="panel" style="margin:10px 0;"><div class="panel-title">The five levels <span class="count">who does what at this depot</span></div>'
+    + CI_LEVELS.map(l=> '<div class="field"><label>' + l.short + ' · ' + l.label + ' <span style="text-transform:none; letter-spacing:0;">(' + l.hint + ')</span></label><select id="cic-' + l.key + '">' + opts(c && c[l.field]) + '</select></div>').join('') + '</div>';
+  document.getElementById('ciContractSaveBtn').textContent = c ? 'Save changes' : 'Add the depot';
+  document.getElementById('ciContractOverlay').style.display = 'flex';
+}
+async function ciSaveSetup(){
+  const x = ciSetup; if(!x) return;
+  const val = id=> { const el = document.getElementById(id); return el ? el.value : ''; };
+  const btn = document.getElementById('ciContractSaveBtn'); btn.disabled = true;
+  try{
+    const { error } = await db.rpc('ci_save_contract', { p_id:x.id, p_depot:val('cic-depot'), p_customer:val('cic-customer'), p_gstin:val('cic-gstin') || null, p_ref:val('cic-ref') || null,
+      p_rate:val('cic-rate') === '' ? null : vbVal(val('cic-rate')), p_gst:vbVal(val('cic-gst')), p_start:val('cic-start') || null, p_end:val('cic-end') || null, p_status:val('cic-status') || null,
+      p_l1:val('cic-l1') || null, p_l2:val('cic-l2') || null, p_l3:val('cic-l3') || null, p_l4:val('cic-l4') || null, p_l5:val('cic-l5') || null });
+    if(error) throw error;
+    document.getElementById('ciContractOverlay').style.display = 'none';
+    await ciLoad(); ciRender(); taApplySubnav();
+    showBanner('globalBanner', x.id ? 'Customer set-up saved.' : 'Depot added. Start the month to begin the first invoice cycle.', 'success');
+  }catch(err){ showBanner('ciContractBanner', err.message, 'error'); }
+  finally{ btn.disabled = false; }
+}
+
+// ---------- starting a cycle ----------
+function ciOpenStart(){
+  const isAdm = !!(myProfile && myProfile.is_admin);
+  const mine = ciContracts.filter(c=> c.status === 'active' && ciCan(c, ['admin', 'l1']));
+  const d = new Date(); d.setDate(1); d.setMonth(d.getMonth() - 1);
+  document.getElementById('ciNewBanner').style.display = 'none';
+  document.getElementById('ciNewMonth').value = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0');
+  document.getElementById('ciNewContract').innerHTML = mine.map(c=> '<option value="' + c.id + '">' + pmEsc(c.depot_name + ' — ' + c.customer_name) + '</option>').join('');
+  document.getElementById('ciNewAllBtn').style.display = isAdm ? '' : 'none';
+  document.getElementById('ciNewOverlay').style.display = 'flex';
+}
+async function ciStart(all){
+  const m = document.getElementById('ciNewMonth').value; if(!m){ showBanner('ciNewBanner', 'Choose the month.', 'error'); return; }
+  const btn = document.getElementById(all ? 'ciNewAllBtn' : 'ciNewOneBtn'); btn.disabled = true;
+  try{
+    let r;
+    if(all){ r = await db.rpc('ci_start_month', { p_month:m + '-01' }); if(r.error) throw r.error; }
+    else { const id = Number(document.getElementById('ciNewContract').value); if(!id) throw new Error('Choose the depot.'); r = await db.rpc('ci_start_invoice', { p_contract_id:id, p_month:m + '-01' }); if(r.error) throw r.error; }
+    document.getElementById('ciNewOverlay').style.display = 'none';
+    await ciLoad(); ciRender();
+    showBanner('globalBanner', all ? r.data + ' invoice cycle(s) started for ' + vbMonth(m + '-01') + '.' : 'Invoice cycle started.', 'success');
+  }catch(err){ showBanner('ciNewBanner', err.message, 'error'); }
+  finally{ btn.disabled = false; }
+}
+
+// ---------- files (saved in OneDrive through the same flow as vendor bills) ----------
+async function ciUploadFile(invoiceId, kind, file){
+  if(file.size > 20 * 1024 * 1024) throw new Error('"' + file.name + '" is larger than 20 MB.');
+  if(vaReadOnly()) throw new Error('Preview mode is read-only.');
+  const { data } = await db.auth.getSession();
+  const token = data && data.session && data.session.access_token;
+  if(!token) throw new Error('Your session has expired -- please sign in again.');
+  const fd = new FormData(); fd.append('ci_invoice_id', invoiceId); fd.append('kind', kind); fd.append('file', file);
+  let res;
+  try{ res = await fetch(CONFIG.supabaseUrl + '/functions/v1/upload-bill-file', { method:'POST', headers:{ Authorization:'Bearer ' + token, apikey:CONFIG.supabaseAnonKey }, body:fd }); }
+  catch(e){ throw new Error('Could not reach the upload service. Check your connection and try again.'); }
+  let out = {};
+  try{ out = await res.json(); }catch(e){ /* not JSON */ }
+  if(res.status === 404) throw new Error('The upload service is not set up yet (Edge Function upload-bill-file).');
+  if(res.status === 400 && /choose a file/i.test(out.error || '')) throw new Error('The upload service has to be updated first: re-deploy the Edge Function upload-bill-file with the new edge-function-upload-bill-file.ts.');
+  if(!res.ok || !out.url) throw new Error(out.error || '"' + file.name + '" could not be uploaded (' + res.status + ').');
+  return out;
+}
+function ciFileLineHtml(f, removable){
+  return '<div class="vb-file"><a href="#" data-ci-file="' + pmEsc(f.url) + '">📎 ' + pmEsc(f.file_name) + '</a> <span class="pm-sub">· ' + Math.max(1, Math.round((f.size_bytes || 0) / 1024)) + ' KB · ' + pmEsc(fmtDateTime(f.created_at)) + '</span>'
+    + (removable ? ' <button type="button" class="btn small" data-ci-rmfile="' + f.id + '">✕</button>' : '') + '</div>';
+}
+// a drop zone + the files of this kind already uploaded; whether the person may add depends on the level now
+function ciFilesHtml(kind, canAdd){
+  const fl = ciCur.files.filter(f=> f.kind === kind && f.url);
+  return '<div class="ci-files" data-ci-files="' + kind + '" data-can="' + (canAdd ? 1 : 0) + '">' + (fl.map(f=> ciFileLineHtml(f, canAdd)).join('') || '<div class="pm-sub">Nothing attached yet.</div>') + '</div>'
+    + (canAdd ? '<div class="pm-drop" data-ci-drop="' + kind + '" style="margin-top:6px; padding:8px 10px;"><span>📎 Drag files here, or <button type="button" class="btn small" data-ci-browse="' + kind + '">Browse…</button></span></div>' : '');
+}
+function ciRefreshFileLists(){
+  document.querySelectorAll('#ciBillBody [data-ci-files]').forEach(el=> {
+    const kind = el.dataset.ciFiles, canAdd = el.dataset.can === '1', fl = ciCur.files.filter(f=> f.kind === kind && f.url);
+    el.innerHTML = fl.map(f=> ciFileLineHtml(f, canAdd)).join('') || '<div class="pm-sub">Nothing attached yet.</div>';
+  });
+  const adv = document.getElementById('ci-adv-state'); if(adv) adv.innerHTML = ciAdviceChip();
+}
+async function ciAddFiles(fileList, kind){
+  const files = [...fileList]; if(!files.length || !ciCur) return;
+  const id = ciCur.inv.id;
+  try{
+    if(kind === 'invoice' && files[0] && /\.pdf$/i.test(files[0].name)) await ciReadInvoice(files[0]);          // read the figures first (the file is still in the browser)
+    for(const f of files){ showBanner('ciBillBanner', 'Uploading "' + f.name + '"…', 'success'); await ciUploadFile(id, kind, f); }
+    const r = await db.from('ci_files').select('*').eq('invoice_id', id).order('created_at');
+    if(r.error) throw r.error;
+    ciCur.files = r.data || []; ciRefreshFileLists();
+    if(kind === 'payment_advice'){ ciAdvice.add(id); }
+    showBanner('ciBillBanner', files.length + ' file' + (files.length === 1 ? '' : 's') + ' uploaded.', 'success');
+  }catch(err){ showBanner('ciBillBanner', err.message, 'error'); }
+}
+
+// ---------- reading the SAP invoice (pdf.js in the browser; nothing is sent anywhere except the file itself when it is saved) ----------
+async function ciPdfText(file){
+  await imLoadPdfJs();
+  let pdf;
+  try{ pdf = await window.pdfjsLib.getDocument({ data:await file.arrayBuffer() }).promise; }
+  catch(e){ throw new Error('"' + file.name + '" is not a readable PDF.'); }
+  const out = [];
+  for(let p = 1; p <= Math.min(pdf.numPages, 6); p++){
+    const tc = await (await pdf.getPage(p)).getTextContent();
+    const items = tc.items.filter(i=> String(i.str).trim() !== '').map(i=> ({ s:String(i.str).trim(), x:i.transform[4], y:i.transform[5] })).sort((a, b)=> b.y - a.y || a.x - b.x);
+    let cur = null; const lines = [];
+    items.forEach(i=> { if(cur && Math.abs(cur.y - i.y) <= 2.5) cur.parts.push(i); else { cur = { y:i.y, parts:[i] }; lines.push(cur); } });
+    lines.forEach(l=> out.push(l.parts.sort((a, b)=> a.x - b.x).map(x=> x.s).join(' ').replace(/\s+/g, ' ').trim()));
+  }
+  return out;
+}
+const ciNumTxt = s=> s == null ? null : Number(String(s).replace(/,/g, ''));
+const ciLastAmt = line=> { const m = String(line).match(/[\d,]+\.\d{2}(?!\d)/g); return m ? ciNumTxt(m[m.length - 1]) : null; };
+function ciDateIso(s){
+  if(!s) return null;
+  let m = /(\d{1,2})[.\/\-](\d{1,2})[.\/\-](\d{4})/.exec(s); if(m) return m[3] + '-' + m[2].padStart(2, '0') + '-' + m[1].padStart(2, '0');
+  m = /(\d{1,2})[ \-]([A-Za-z]{3})[a-z]*[ \-,]+(\d{4})/.exec(s);
+  if(m){ const mi = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'].indexOf(m[2].toLowerCase()); if(mi >= 0) return m[3] + '-' + String(mi + 1).padStart(2, '0') + '-' + m[1].padStart(2, '0'); }
+  return null;
+}
+// finds the invoice figures by their labels; whatever is not found stays blank (Level 2 corrects any figure by hand)
+function ciParseInvoice(lines){
+  const t = lines.join('\n'), o = {};
+  const g = re=> { const m = re.exec(t); return m ? (m[1] || '').trim() : null; };
+  o.inv_number = g(/Invoice\s*(?:No\.?|Number|#)\s*[:\-]?\s*([A-Z0-9][A-Z0-9\/\-]{2,})/i);
+  o.inv_date = ciDateIso(g(/(?:Invoice\s*)?Date\s*[:\-]?\s*(\d{1,2}[.\/\-]\d{1,2}[.\/\-]\d{4}|\d{1,2}[ \-][A-Za-z]{3,9}[ \-,]+\d{4})/i));
+  const bi = lines.findIndex(l=> /^(Bill(?:ed)?\s*To|Buyer|Customer(?:\s*Name)?|Name\s*of\s*the\s*Recipient)\b/i.test(l));
+  if(bi >= 0){ const rest = lines[bi].replace(/^(Bill(?:ed)?\s*To|Buyer|Customer(?:\s*Name)?|Name\s*of\s*the\s*Recipient)\s*[:\-]?\s*/i, '').trim(); o.inv_customer = rest || (lines[bi + 1] || '').trim(); }
+  const kmLine = lines.find(l=> /\bK\.?M\.?s?\b|kilomet/i.test(l) && /[\d,]{3,}/.test(l) && !/rate\s*per/i.test(l.slice(0, 12)));
+  if(kmLine){ const nums = (kmLine.match(/[\d,]+(?:\.\d+)?/g) || []).map(ciNumTxt).filter(n=> n > 0); const big = nums.filter(n=> n >= 100); if(big.length) o.inv_km = big[0]; }
+  const rate = g(/Rate(?:\s*per\s*KM)?[^\d\n]{0,25}([\d,]+\.\d{2})/i); if(rate) o.inv_rate = ciNumTxt(rate);
+  const tx = lines.find(l=> /(Taxable\s*(?:Value|Amount)|Basic\s*Amount|Total\s*before\s*Tax|Sub\s*Total)/i.test(l) && ciLastAmt(l) != null); if(tx) o.inv_taxable = ciLastAmt(tx);
+  let gst = 0, any = false; lines.filter(l=> /\b(CGST|SGST|UTGST|IGST)\b/i.test(l) && !/^(Total\s*)?(CGST|SGST|IGST)\s*(Rate|%)$/i.test(l)).forEach(l=> { const a = ciLastAmt(l); if(a != null){ gst += a; any = true; } });
+  if(any) o.inv_gst = Math.round(gst * 100) / 100;
+  const tl = lines.find(l=> /(Grand\s*Total|Total\s*Invoice\s*(?:Value|Amount)|Invoice\s*Total|Net\s*Amount|Total\s*Amount|Amount\s*Payable)/i.test(l) && ciLastAmt(l) != null); if(tl) o.inv_total = ciLastAmt(tl);
+  if(o.inv_total != null && o.inv_taxable != null && o.inv_gst != null){
+    const rest = Math.round((o.inv_total - o.inv_taxable - o.inv_gst) * 100) / 100;
+    if(Math.abs(rest) >= 0.5) o.other = [{ label:'Other elements / round-off (balance of the invoice)', amount:rest }];
+  }
+  Object.keys(o).forEach(k=> { if(o[k] === null || o[k] === undefined || o[k] === '') delete o[k]; });
+  return o;
+}
+async function ciReadInvoice(file){
+  try{
+    const lines = await ciPdfText(file);
+    ciExtract = ciParseInvoice(lines);
+    ciExtract._lines = lines.slice(0, 80);
+    ciFillL2(ciExtract);
+    const n = Object.keys(ciExtract).filter(k=> k[0] !== '_').length;
+    const note = document.getElementById('ci-extract-note');
+    if(note) note.innerHTML = n ? '<span class="pm-chip warn">Read from the invoice: ' + n + ' figure' + (n === 1 ? '' : 's') + '</span> <span class="pm-sub">Please check each one against the invoice before submitting.</span>' : '<span class="pm-chip bad">Nothing could be read from this invoice</span> <span class="pm-sub">Type the figures from the invoice.</span>';
+  }catch(err){ showBanner('ciBillBanner', err.message, 'error'); }
+}
+function ciFillL2(o){
+  const set = (id, v)=> { const el = document.getElementById(id); if(el && v != null && v !== '') el.value = el.classList.contains('vb-n') ? vbNumStr(v) : v; };
+  set('ci2-number', o.inv_number); set('ci2-date', o.inv_date); set('ci2-customer', o.inv_customer); set('ci2-km', o.inv_km); set('ci2-rate', o.inv_rate); set('ci2-taxable', o.inv_taxable); set('ci2-gst', o.inv_gst); set('ci2-total', o.inv_total);
+  if(o.other && o.other.length){ const body = document.getElementById('ci2-other'); if(body){ body.innerHTML = o.other.map(ciOtherRowHtml).join(''); } }
+  ciL2Live();
+}
+
+// ---------- the invoice window ----------
+async function ciFetch(id){
+  const [i, r, d, f, e] = await Promise.all([
+    db.from('ci_invoices').select('*').eq('id', id).single(),
+    db.from('ci_receipts').select('*').eq('invoice_id', id).order('received_on'),
+    db.from('ci_deductions').select('*').eq('invoice_id', id).order('id'),
+    db.from('ci_files').select('*').eq('invoice_id', id).order('created_at'),
+    db.from('ci_events').select('*').eq('invoice_id', id).order('created_at')
+  ]);
+  [i, r, d, f, e].forEach(x=> { if(x.error) throw x.error; });
+  return { inv:i.data, contract:ciContract(i.data.contract_id), receipts:r.data, deds:d.data, files:f.data, events:e.data };
+}
+async function ciOpen(id){
+  try{
+    ciCur = await ciFetch(id); ciExtract = null;
+    document.getElementById('ciBillBanner').style.display = 'none';
+    document.getElementById('ciBillOverlay').style.display = 'flex';
+    ciRenderInvoice();
+  }catch(err){ console.error(err); showBanner('globalBanner', 'Could not open the invoice: ' + err.message, 'error'); }
+}
+async function ciRefresh(){
+  if(!ciCur) return;
+  ciCur = await ciFetch(ciCur.inv.id);
+  await ciLoad(); ciRenderInvoice(); ciRender();
+}
+function ciCloseInvoice(){ document.getElementById('ciBillOverlay').style.display = 'none'; ciCur = null; }
+async function ciRpc(fn, args, okMsg){
+  const { data, error } = await db.rpc(fn, args);
+  if(error){ showBanner('ciBillBanner', error.message, 'error'); return { ok:false }; }
+  if(okMsg) showBanner('ciBillBanner', okMsg, 'success');
+  return { ok:true, data };
+}
+
+function ciStepperHtml(i){
+  const c = ciCur.contract, at = CI_LEVELS.findIndex(l=> l.status === i.status);       // -1 = closed / cancelled
+  const done = i.status === 'closed' ? 5 : Math.max(0, at);
+  const when = [i.l1_at, i.l2_at, i.l3_at, i.l4_at, i.l5_at];
+  const by = [i.l1_by, i.l2_by, i.l3_by, i.l4_by, i.l5_by];
+  return '<div class="vb-steps">' + CI_LEVELS.map((l, k)=> {
+    const isDone = k < done, isNow = k === at;
+    return '<span class="vb-step' + (isDone ? ' done' : '') + (isNow ? ' now' : '') + '">' + (isDone ? '✓ ' : '') + l.short + ' · ' + l.label + (isDone && when[k] ? ' <span class="pm-sub">' + pmEsc(fmtDate(when[k])) + (by[k] ? ' · ' + pmEsc(pmWho(by[k])) : '') + '</span>' : '') + '</span>';
+  }).join('<span class="vb-arrow">›</span>') + (i.status === 'closed' ? '<span class="vb-arrow">›</span><span class="vb-step done">✓ Closed</span>' : i.status === 'cancelled' ? '<span class="vb-arrow">›</span><span class="vb-step bad">✕ Cancelled</span>' : '') + '</div>'
+    + (CI_LEVELS[at] ? '<div class="pm-meta" style="margin-top:8px;">Now with: <b>' + CI_LEVELS[at].short + ' — ' + CI_LEVELS[at].label + '</b> — ' + (c[CI_LEVELS[at].field] ? pmEsc(pmWho(c[CI_LEVELS[at].field])) : '<i>nobody chosen (an admin can act)</i>') + (ciNeedsMe(i) ? ' <span class="pm-chip warn">you</span>' : '') + '</div>' : '');
+}
+const ciCard = (title, state, inner)=> '<div class="panel" style="margin-top:12px;' + (state === 'now' ? ' border-color:var(--accent);' : '') + '"><div class="panel-title">' + title + (state === 'done' ? ' <span class="pm-chip ok">✓ done</span>' : state === 'now' ? ' <span class="pm-chip warn">now</span>' : '') + '</div>' + inner + '</div>';
+const ciRo = (l, v)=> '<div class="pm-info-row"><span>' + l + '</span><span>' + v + '</span></div>';
+function ciAdviceChip(){
+  const i = ciCur.inv, has = ciCur.files.some(f=> f.kind === 'payment_advice' && f.url);
+  return has ? '<span class="pm-chip ok">✓ Payment advice uploaded</span>' : '<span class="pm-chip bad">Payment advice not uploaded yet</span>';
+}
+function ciOtherRowHtml(o){
+  return '<tr class="ci2-orow"><td><input type="text" class="ci2-olabel" value="' + pmEsc(o.label || '') + '" style="width:100%;"></td><td style="text-align:right;">' + vbNumInputHtml('ci2-oamt', '', o.amount, 120) + '</td><td><button type="button" class="btn small" data-ci-rmother>✕</button></td></tr>';
+}
+function ciDedRowHtml(d){
+  return '<tr class="ci5-row"><td><select class="ci5-kind">' + Object.keys(CI_DED_KINDS).map(k=> '<option value="' + k + '"' + (k === d.kind ? ' selected' : '') + '>' + CI_DED_KINDS[k] + '</option>').join('') + '</select></td>'
+    + '<td><input type="text" class="ci5-label" value="' + pmEsc(d.label || '') + '" placeholder="what / why" style="width:100%;"></td><td style="text-align:right;">' + vbNumInputHtml('ci5-amt', '', d.amount, 120) + '</td>'
+    + '<td><input type="text" class="ci5-rem" value="' + pmEsc(d.remarks || '') + '" style="width:100%;"></td><td><button type="button" class="btn small" data-ci-rmded>✕</button></td></tr>';
+}
+function ciRenderInvoice(){
+  const { inv:i, contract:c } = ciCur;
+  const me = ciRolesOf(c), isAdm = me.indexOf('admin') >= 0;
+  const now = ciLevelOf(i), nowN = now ? now.n : (i.status === 'closed' ? 6 : 0);
+  const mayAct = lv=> !!now && now.n === lv && (me.indexOf('l' + lv) >= 0 || isAdm);
+  const state = lv=> nowN === lv ? 'now' : nowN > lv ? 'done' : '';
+  document.getElementById('ciBillTitle').innerHTML = pmEsc(i.ref_no) + ' <span class="pm-sub">· ' + pmEsc(c.customer_name) + ' · ' + pmEsc(c.depot_name) + ' · ' + vbMonth(i.period_month) + '</span> ' + ciStatusChip(i) + (i.supplementary ? ' <span class="pm-chip">Supplementary</span>' : '');
+  const btn = (act, label, cls)=> '<button type="button" class="btn ' + (cls || '') + '" data-ci-act="' + act + '">' + label + '</button>';
+  let body = ciStepperHtml(i);
+
+  // ----- level 1 -----
+  const e1 = mayAct(1);
+  body += ciCard('Level 1 · KM reconciliation with the Authority', state(1), e1
+    ? '<div class="row2"><div class="field"><label>KMs as per our records</label>' + vbNumInputHtml('', 'id="ci1-ours"', i.km_ours, 150) + '</div><div class="field"><label>Final KMs reconciled with the Authority <span style="text-transform:none; letter-spacing:0;">(to be billed)</span></label>' + vbNumInputHtml('', 'id="ci1-reco"', i.km_reco, 150) + '</div></div>'
+      + '<div class="row2"><div class="field"><label>Date of reconciliation</label><input type="date" id="ci1-date" value="' + (i.reco_date || '') + '"></div><div class="field"><label>Difference (reconciled − our records)</label><div id="ci1-diff" class="pm-meta" style="margin-top:6px;"></div></div></div>'
+      + '<div class="field"><label>Remarks <span style="text-transform:none; letter-spacing:0;">(what was agreed, reasons for any difference)</span></label><textarea id="ci1-rem">' + pmEsc(i.reco_remarks || '') + '</textarea></div>'
+      + '<div class="field"><label>Reconciliation sheet / documents</label>' + ciFilesHtml('km_reco', true) + '</div>'
+      + '<div style="display:flex; gap:8px; flex-wrap:wrap;">' + btn('l1save', '💾 Save') + btn('l1submit', 'Submit to Level 2 →', 'primary') + '</div>'
+    : (i.km_reco != null || i.km_ours != null ? '<div class="pm-info-grid">' + ciRo('KMs as per our records', ciFmtKm(i.km_ours)) + ciRo('Final KMs reconciled with the Authority', '<b>' + ciFmtKm(i.km_reco) + '</b>') + ciRo('Date of reconciliation', i.reco_date ? fmtDate(i.reco_date) : '—')
+      + (i.km_ours != null && i.km_reco != null && Math.abs(i.km_reco - i.km_ours) > 0.005 ? ciRo('Difference', (i.km_reco > i.km_ours ? '+' : '') + vbNum(i.km_reco - i.km_ours) + ' KM') : '') + '</div>'
+      + (i.reco_remarks ? '<div class="pm-meta"><b>Remarks:</b> ' + pmEsc(i.reco_remarks) + '</div>' : '') + '<div class="field"><label>Documents</label>' + ciFilesHtml('km_reco', false) + '</div>'
+      : '<div class="pm-sub">Not done yet.</div>'));
+
+  // ----- level 2 -----
+  if(nowN >= 2){
+    const e2 = mayAct(2), other = Array.isArray(i.inv_other) ? i.inv_other : [];
+    body += ciCard('Level 2 · Invoice made in SAP', state(2), e2
+      ? '<div class="field"><label>Upload the invoice <span style="text-transform:none; letter-spacing:0;">(PDF: the figures are read from it; check each one)</span></label>' + ciFilesHtml('invoice', true) + '<div id="ci-extract-note" style="margin-top:6px;"></div></div>'
+        + '<div class="row2"><div class="field"><label>Invoice number</label><input type="text" id="ci2-number" value="' + pmEsc(i.inv_number || '') + '"></div><div class="field"><label>Invoice date</label><input type="date" id="ci2-date" value="' + (i.inv_date || '') + '"></div></div>'
+        + '<div class="field"><label>Customer name as on the invoice</label><input type="text" id="ci2-customer" value="' + pmEsc(i.inv_customer || '') + '"></div>'
+        + '<div class="row2"><div class="field"><label>KMs as per the invoice</label>' + vbNumInputHtml('', 'id="ci2-km"', i.inv_km, 150) + '</div><div class="field"><label>Rate per KM (₹, excl. GST)</label>' + vbNumInputHtml('', 'id="ci2-rate"', i.inv_rate, 150) + '</div></div>'
+        + '<div class="row2"><div class="field"><label>Taxable value (₹)</label>' + vbNumInputHtml('', 'id="ci2-taxable"', i.inv_taxable, 170) + '</div><div class="field"><label>GST (₹)</label>' + vbNumInputHtml('', 'id="ci2-gst"', i.inv_gst, 170) + '</div></div>'
+        + '<div class="field"><label>Other elements on the invoice <span style="text-transform:none; letter-spacing:0;">(anything besides KM charges and GST: escalation, adjustments, round-off …)</span></label><div class="table-wrap"><table class="vb-table"><thead><tr><th>Element</th><th style="text-align:right;">Amount (₹)</th><th></th></tr></thead><tbody id="ci2-other">' + other.map(ciOtherRowHtml).join('') + '</tbody></table></div><button type="button" class="btn small" data-ci-addother style="margin-top:6px;">+ Add an element</button></div>'
+        + '<div class="field"><label>Invoice total (₹)</label>' + vbNumInputHtml('', 'id="ci2-total"', i.inv_total, 170) + '</div>'
+        + '<div id="ci2-live" class="panel" style="margin:8px 0; background:var(--panel-2);"></div>'
+        + '<div class="field"><label>Remarks <span style="text-transform:none; letter-spacing:0;">(optional)</span></label><textarea id="ci2-rem">' + pmEsc(i.inv_remarks || '') + '</textarea></div>'
+        + '<div style="display:flex; gap:8px; flex-wrap:wrap;">' + btn('l2save', '💾 Save') + btn('l2submit', 'Submit to Level 3 →', 'primary') + btn('sendback', '↩ Send back to Level 1') + '</div>'
+      : '<div class="pm-info-grid">' + ciRo('Invoice no.', pmEsc(i.inv_number || '—')) + ciRo('Invoice date', i.inv_date ? fmtDate(i.inv_date) : '—') + ciRo('Customer on the invoice', pmEsc(i.inv_customer || '—'))
+        + ciRo('KMs as per the invoice', ciFmtKm(i.inv_km)) + ciRo('Rate per KM', i.inv_rate != null ? vbRs(i.inv_rate) : '—') + ciRo('Taxable value', vbRs(i.inv_taxable)) + ciRo('GST', vbRs(i.inv_gst))
+        + other.map(o=> ciRo(pmEsc(o.label || 'Other'), vbRs(o.amount))).join('') + ciRo('<b>Invoice total</b>', '<b>' + vbRs(i.inv_total) + '</b>') + '</div>'
+        + ciCompareHtml(i) + '<div class="field"><label>Invoice file</label>' + ciFilesHtml('invoice', false) + '</div>' + (i.inv_remarks ? '<div class="pm-meta"><b>Remarks:</b> ' + pmEsc(i.inv_remarks) + '</div>' : ''));
+  }
+
+  // ----- level 3 -----
+  if(nowN >= 3){
+    const e3 = mayAct(3);
+    body += ciCard('Level 3 · Submission to the Authority', state(3), e3
+      ? '<div class="row2"><div class="field"><label>Date of submission</label><input type="date" id="ci3-date" max="' + vbToday() + '" value="' + (i.submitted_on || '') + '"></div><div class="field"><label>Acknowledgement / receipt no. <span style="text-transform:none; letter-spacing:0;">(optional)</span></label><input type="text" id="ci3-ref" value="' + pmEsc(i.ack_ref || '') + '"></div></div>'
+        + '<div class="field"><label>Acknowledgement copy</label>' + ciFilesHtml('ack', true) + '</div>'
+        + '<div class="field"><label>Remarks <span style="text-transform:none; letter-spacing:0;">(optional)</span></label><textarea id="ci3-rem">' + pmEsc(i.submit_remarks || '') + '</textarea></div>'
+        + '<div style="display:flex; gap:8px; flex-wrap:wrap;">' + btn('l3save', '💾 Save') + btn('l3submit', 'Submitted: send to Level 4 →', 'primary') + btn('sendback', '↩ Send back to Level 2') + '</div>'
+      : (i.submitted_on ? '<div class="pm-info-grid">' + ciRo('Submitted on', '<b>' + fmtDate(i.submitted_on) + '</b>') + ciRo('Acknowledgement no.', pmEsc(i.ack_ref || '—')) + '</div>' + (i.submit_remarks ? '<div class="pm-meta"><b>Remarks:</b> ' + pmEsc(i.submit_remarks) + '</div>' : '') + '<div class="field"><label>Acknowledgement copy</label>' + ciFilesHtml('ack', false) + '</div>' : '<div class="pm-sub">Not done yet.</div>'));
+  }
+
+  // ----- level 4 -----
+  if(nowN >= 4){
+    const e4 = mayAct(4) || (mayAct(5) ), recv = ciCur.receipts.filter(r=> !r.voided).reduce((n, r)=> n + Number(r.amount), 0);
+    body += ciCard('Level 4 · Collection', state(4), '<div class="table-wrap">' + ciReceiptsHtml(e4) + '</div>'
+      + '<div class="vb-amt"><span>Invoice total</span><span>' + vbRs(i.inv_total) + '</span></div><div class="vb-amt"><span>Received so far</span><span>' + vbRs(recv) + '</span></div><div class="vb-amt strong"><span>Still to receive</span><span>' + vbRs(Math.max(0, ciTotal(i) - recv)) + '</span></div>'
+      + (e4 ? '<div class="pm-form" style="margin-top:10px;"><div class="pm-section-title" style="margin-top:0;">Record a receipt</div>'
+        + '<div class="row2"><div class="field"><label>Received on</label><input type="date" id="ci4-date" value="' + vbToday() + '" max="' + vbToday() + '"></div><div class="field"><label>Amount (₹)</label>' + vbNumInputHtml('', 'id="ci4-amt"', '', 170) + '</div></div>'
+        + '<div class="row2"><div class="field"><label>Mode</label><select id="ci4-mode"><option>RTGS</option><option>NEFT</option><option>IMPS / UPI</option><option>Cheque</option><option>Other</option></select></div><div class="field"><label>UTR / reference no.</label><input type="text" id="ci4-ref"></div></div>'
+        + '<div class="field"><label>Remarks</label><input type="text" id="ci4-rem"></div>' + btn('addreceipt', '＋ Add receipt', 'primary') + '</div>' : '')
+      + (mayAct(4) ? '<div class="field" style="margin-top:10px;"><label>Remarks for Level 5 <span style="text-transform:none; letter-spacing:0;">(optional)</span></label><textarea id="ci4-notes">' + pmEsc(i.collect_remarks || '') + '</textarea></div><div style="display:flex; gap:8px; flex-wrap:wrap;">' + btn('l4forward', 'Collection updated: send to Level 5 →', 'primary') + btn('sendback', '↩ Send back to Level 3') + '</div>'
+        : (i.collect_remarks ? '<div class="pm-meta"><b>Remarks:</b> ' + pmEsc(i.collect_remarks) + '</div>' : '')));
+  }
+
+  // ----- level 5 -----
+  if(nowN >= 5){
+    const e5 = mayAct(5), closed = i.status === 'closed', advOk = ['reconciliation', 'closed'].indexOf(i.status) >= 0 && (me.indexOf('l5') >= 0 || me.indexOf('l4') >= 0 || isAdm);
+    body += ciCard('Level 5 · Deductions and reconciliation', state(5),
+      '<div class="pm-sub" style="margin-bottom:6px;">Where the invoice amount and the money received differ, list what the customer deducted. The difference must come to nil to close.</div>'
+      + (e5 ? '<div class="table-wrap"><table class="vb-table"><thead><tr><th style="width:220px;">Type</th><th>Details</th><th style="text-align:right;">Amount (₹)</th><th>Remarks</th><th></th></tr></thead><tbody id="ci5-rows">' + (ciCur.deds.length ? ciCur.deds : [{ kind:'penalty' }]).map(ciDedRowHtml).join('') + '</tbody></table></div>'
+          + '<button type="button" class="btn small" data-ci-addded style="margin-top:6px;">+ Add a deduction</button>'
+        : (ciCur.deds.length ? '<div class="table-wrap"><table><thead><tr><th>Type</th><th>Details</th><th style="text-align:right;">Amount</th><th>Remarks</th></tr></thead><tbody>' + ciCur.deds.map(d=> '<tr><td>' + CI_DED_KINDS[d.kind] + '</td><td>' + pmEsc(d.label || '') + '</td><td style="text-align:right;">' + vbRs(d.amount) + '</td><td>' + pmEsc(d.remarks || '') + '</td></tr>').join('') + '</tbody></table></div>' : '<div class="pm-sub">No deduction recorded.</div>'))
+      + '<div id="ci5-sum" class="panel" style="margin:10px 0; background:var(--panel-2);"></div>'
+      + '<div class="field"><label>Payment advice from the customer <span id="ci-adv-state" style="margin-left:6px;">' + ciAdviceChip() + '</span></label>'
+        + ciFilesHtml('payment_advice', advOk) + '<div class="pm-sub">The payment advice can also be uploaded later, by itself; until it is, the invoice shows “Payment advice awaited”.</div></div>'
+      + (e5 ? '<div class="field"><label>Reconciliation remarks</label><textarea id="ci5-rem">' + pmEsc(i.recon_remarks || '') + '</textarea></div>'
+          + (isAdm ? '<label style="display:flex; align-items:center; gap:6px; text-transform:none; letter-spacing:0; font-size:12px; margin-bottom:8px;"><input type="checkbox" id="ci5-override" style="width:auto;"> Admin: close even with a difference (the remarks must give the reason)</label>' : '')
+          + '<div style="display:flex; gap:8px; flex-wrap:wrap;">' + btn('l5save', '💾 Save deductions') + btn('l5close', '✔ Reconcile and close the invoice', 'primary') + btn('sendback', '↩ Send back to Level 4') + '</div>'
+        : (i.recon_remarks ? '<div class="pm-meta"><b>Remarks:</b> ' + pmEsc(i.recon_remarks) + (i.closed_override ? ' <span class="pm-chip warn">closed with a difference</span>' : '') + '</div>' : '')));
+  }
+
+  // ----- admin and history -----
+  if(isAdm && ['closed', 'cancelled'].indexOf(i.status) < 0) body += '<div style="margin-top:12px;"><button type="button" class="btn small danger" data-ci-act="cancel">Cancel this invoice cycle</button></div>';
+  if(isAdm && i.status === 'closed') body += '<div style="margin-top:12px;"><button type="button" class="btn small" data-ci-act="sendback">↩ Re-open (back to Level 5)</button></div>';
+  body += '<div class="pm-section-title">History</div><div class="vb-thread" style="max-height:none;">' + ciCur.events.slice().reverse().map(e=> '<div class="vb-ev"><span class="pm-sub">' + pmEsc(fmtDateTime(e.created_at)) + '</span> · <b>' + pmEsc(e.actor_name || '') + '</b> · ' + pmEsc(e.detail || e.event) + '</div>').join('') + '</div>';
+  body += '<input type="file" id="ci-file-input" multiple style="display:none;">';
+  document.getElementById('ciBillBody').innerHTML = body;
+  if(document.getElementById('ci1-reco')) ci1Live();
+  if(document.getElementById('ci2-total')) ciL2Live();
+  if(document.getElementById('ci5-sum') || document.getElementById('ci5-rows')) ciL5Live();
+}
+function ciReceiptsHtml(canVoid){
+  const rs = ciCur.receipts;
+  if(!rs.length) return '<div class="hm-empty" style="padding:8px 0;">No money has been received yet.</div>';
+  return '<table><thead><tr><th>Received on</th><th style="text-align:right;">Amount</th><th>Mode</th><th>UTR / ref.</th><th>Remarks</th><th></th></tr></thead><tbody>'
+    + rs.map(x=> '<tr' + (x.voided ? ' style="opacity:0.5; text-decoration:line-through;"' : '') + '><td>' + fmtDate(x.received_on) + '</td><td style="text-align:right;">' + vbRs(x.amount) + '</td><td>' + pmEsc(x.mode || '') + '</td><td>' + pmEsc(x.reference || '—') + '</td><td>' + pmEsc(x.remarks || '') + (x.voided ? ' <i>(cancelled: ' + pmEsc(x.void_reason || '') + ')</i>' : '') + '</td>'
+      + '<td>' + (canVoid && !x.voided ? '<button type="button" class="btn small" data-ci-void="' + x.id + '">Cancel entry</button>' : '') + '</td></tr>').join('') + '</tbody></table>';
+}
+// the invoice against the Level 1 KMs and the agreed rate (read-only view and the live panel share it)
+function ciCompareHtml(i, live){
+  const c = ciCur.contract, km1 = i.km_reco, kmI = live ? live.km : i.inv_km, taxable = live ? live.taxable : i.inv_taxable, rate = live ? live.rate : i.inv_rate;
+  const diff = km1 != null && kmI != null ? Number(kmI) - Number(km1) : null, perKm = Number(kmI) > 0 && taxable != null ? Number(taxable) / Number(kmI) : null;
+  const chip = (ok, t)=> '<span class="pm-chip ' + (ok ? 'ok' : 'bad') + '">' + t + '</span>';
+  let h = '<div class="pm-info-grid">' + ciRo('KMs reconciled at Level 1', ciFmtKm(km1)) + ciRo('KMs on the invoice', ciFmtKm(kmI))
+    + ciRo('Difference', diff == null ? '—' : (Math.abs(diff) < 0.005 ? chip(true, 'nil') : chip(false, (diff > 0 ? '+' : '') + vbNum(diff) + ' KM'))) + ciRo('Revenue per KM (taxable ÷ KM)', perKm != null ? '<b>' + vbRs(perKm) + '</b>' : '—');
+  if(c.rate_per_km != null && perKm != null) h += ciRo('Agreed rate per KM', vbRs(c.rate_per_km) + ' ' + (Math.abs(perKm - Number(c.rate_per_km)) < 0.01 ? chip(true, 'matches') : chip(false, 'differs by ' + vbRs(perKm - Number(c.rate_per_km)))));
+  if(live){
+    if(live.calc != null && live.taxable != null) h += ciRo('KM × rate', vbRs(live.calc) + ' ' + (Math.abs(live.calc - live.taxable) <= 1 ? chip(true, 'matches taxable value') : chip(false, 'differs from taxable by ' + vbRs(live.taxable - live.calc))));
+    h += ciRo('Taxable + GST + other elements', vbRs(live.sum) + ' ' + (live.total ? (Math.abs(live.sum - live.total) <= 1 ? chip(true, 'matches the total') : chip(false, 'differs from the total by ' + vbRs(live.total - live.sum))) : ''));
+    if(c.gst_rate != null && live.taxable) h += ciRo('GST rate (GST ÷ taxable)', vbNum(live.gst / live.taxable * 100) + '% ' + (Math.abs(live.gst / live.taxable * 100 - Number(c.gst_rate)) < 0.05 ? chip(true, 'as set up') : chip(false, 'set up as ' + vbNum(c.gst_rate) + '%')));
+  }
+  return h + '</div>';
+}
+function ci1Live(){
+  const el = document.getElementById('ci1-diff'); if(!el) return;
+  const a = document.getElementById('ci1-ours').value, b = document.getElementById('ci1-reco').value;
+  el.textContent = a !== '' && b !== '' ? ((vbVal(b) - vbVal(a)) > 0 ? '+' : '') + vbNum(vbVal(b) - vbVal(a)) + ' KM' : '—';
+}
+function ciL2Collect(){
+  const v = id=> document.getElementById(id).value;
+  const other = [...document.querySelectorAll('#ci2-other .ci2-orow')].map(r=> ({ label:r.querySelector('.ci2-olabel').value.trim(), amount:vbVal(r.querySelector('.ci2-oamt').value) })).filter(o=> o.label || o.amount);
+  return { number:v('ci2-number').trim(), date:v('ci2-date') || null, customer:v('ci2-customer').trim(), km:v('ci2-km') === '' ? null : vbVal(v('ci2-km')), rate:v('ci2-rate') === '' ? null : vbVal(v('ci2-rate')),
+    taxable:v('ci2-taxable') === '' ? null : vbVal(v('ci2-taxable')), gst:v('ci2-gst') === '' ? null : vbVal(v('ci2-gst')), other, total:v('ci2-total') === '' ? null : vbVal(v('ci2-total')), remarks:v('ci2-rem') };
+}
+function ciL2Live(){
+  const box = document.getElementById('ci2-live'); if(!box || !ciCur) return;
+  const x = ciL2Collect(), otherSum = x.other.reduce((n, o)=> n + o.amount, 0);
+  box.innerHTML = '<div class="panel-title" style="margin-bottom:6px;">Checks against Level 1 and the contract</div>'
+    + ciCompareHtml(ciCur.inv, { km:x.km, taxable:x.taxable, rate:x.rate, gst:x.gst || 0, total:x.total, sum:(x.taxable || 0) + (x.gst || 0) + otherSum, calc:x.km != null && x.rate != null ? Math.round(x.km * x.rate * 100) / 100 : null });
+}
+function ciL5Live(){
+  const box = document.getElementById('ci5-sum'); if(!box || !ciCur) return;
+  const i = ciCur.inv, recv = ciCur.receipts.filter(r=> !r.voided).reduce((n, r)=> n + Number(r.amount), 0);
+  const rows = document.getElementById('ci5-rows');
+  const ded = rows ? [...rows.querySelectorAll('.ci5-row')].reduce((n, r)=> n + vbVal(r.querySelector('.ci5-amt').value), 0) : ciCur.deds.reduce((n, d)=> n + Number(d.amount), 0);
+  const diff = Math.round((ciTotal(i) - recv - ded) * 100) / 100, ok = Math.abs(diff) <= 1;
+  const byKind = k=> (rows ? [...rows.querySelectorAll('.ci5-row')].filter(r=> r.querySelector('.ci5-kind').value === k).reduce((n, r)=> n + vbVal(r.querySelector('.ci5-amt').value), 0) : ciCur.deds.filter(d=> d.kind === k).reduce((n, d)=> n + Number(d.amount), 0));
+  const row = (l, v, strong)=> '<div class="vb-amt' + (strong ? ' strong' : '') + '"><span>' + l + '</span><span>' + v + '</span></div>';
+  box.innerHTML = row('Invoice total', vbRs(i.inv_total)) + row('Net payment received', vbRs(recv))
+    + Object.keys(CI_DED_KINDS).filter(k=> byKind(k)).map(k=> row('Deducted · ' + CI_DED_KINDS[k], vbRs(byKind(k)))).join('') + row('Total deductions', vbRs(ded))
+    + row('Difference still unexplained', vbRs(diff) + ' ' + (ok ? '<span class="pm-chip ok">✓ reconciled</span>' : '<span class="pm-chip bad">not reconciled</span>'), true);
+}
+function ciDedCollect(){
+  return [...document.querySelectorAll('#ci5-rows .ci5-row')].map(r=> ({ kind:r.querySelector('.ci5-kind').value, label:r.querySelector('.ci5-label').value.trim(), amount:vbVal(r.querySelector('.ci5-amt').value), remarks:r.querySelector('.ci5-rem').value.trim() })).filter(d=> d.amount || d.label);
+}
+
+async function ciAct(act, el){
+  if(!ciCur) return;
+  const i = ciCur.inv, id = i.id, v = x=> { const e = document.getElementById(x); return e ? e.value : ''; };
+  let r = { ok:false }, msg = '';
+  if(act === 'l1save' || act === 'l1submit'){
+    r = await ciRpc('ci_l1_save', { p_id:id, p_km_ours:v('ci1-ours') === '' ? null : vbVal(v('ci1-ours')), p_km_reco:v('ci1-reco') === '' ? null : vbVal(v('ci1-reco')), p_reco_date:v('ci1-date') || null, p_remarks:v('ci1-rem'), p_submit:act === 'l1submit' });
+    msg = act === 'l1submit' ? 'KM reconciliation submitted to Level 2.' : 'Saved.';
+  }else if(act === 'l2save' || act === 'l2submit'){
+    const x = ciL2Collect();
+    if(act === 'l2submit'){
+      if(x.km != null && ciCur.inv.km_reco != null && Math.abs(x.km - ciCur.inv.km_reco) > 0.005 && !confirm('The KMs on the invoice (' + vbNum(x.km) + ') differ from the KMs reconciled at Level 1 (' + vbNum(ciCur.inv.km_reco) + '). Submit anyway?')) return;
+    }
+    r = await ciRpc('ci_l2_save', { p_id:id, p_number:x.number, p_date:x.date, p_customer:x.customer, p_km:x.km, p_rate:x.rate, p_taxable:x.taxable, p_gst:x.gst, p_other:x.other, p_total:x.total, p_remarks:x.remarks, p_extracted:ciExtract ? Object.assign({}, ciExtract, { _lines:undefined }) : null, p_submit:act === 'l2submit' });
+    msg = act === 'l2submit' ? 'Invoice submitted to Level 3.' : 'Saved.';
+  }else if(act === 'l3save' || act === 'l3submit'){
+    r = await ciRpc('ci_l3_save', { p_id:id, p_submitted_on:v('ci3-date') || null, p_ack_ref:v('ci3-ref'), p_remarks:v('ci3-rem'), p_submit:act === 'l3submit' });
+    msg = act === 'l3submit' ? 'Submission recorded; the invoice is now with Level 4 for collection.' : 'Saved.';
+  }else if(act === 'addreceipt'){
+    r = await ciRpc('ci_add_receipt', { p_id:id, p_received_on:v('ci4-date') || null, p_amount:vbVal(v('ci4-amt')), p_mode:v('ci4-mode'), p_reference:v('ci4-ref'), p_remarks:v('ci4-rem') });
+    msg = 'Receipt added.';
+  }else if(act === 'l4forward'){
+    r = await ciRpc('ci_l4_forward', { p_id:id, p_remarks:v('ci4-notes') });
+    msg = 'Collection updated; the invoice is now with Level 5.';
+  }else if(act === 'l5save' || act === 'l5close'){
+    r = await ciRpc('ci_l5_save', { p_id:id, p_deductions:ciDedCollect(), p_remarks:v('ci5-rem') });
+    msg = 'Deductions saved.';
+    if(r.ok && act === 'l5close'){
+      const ov = document.getElementById('ci5-override');
+      r = await ciRpc('ci_l5_close', { p_id:id, p_remarks:v('ci5-rem'), p_override:!!(ov && ov.checked) });
+      msg = 'The invoice is reconciled and closed.';
+    }
+  }else if(act === 'sendback'){
+    const reason = prompt(i.status === 'closed' ? 'Why is this closed invoice being re-opened?' : 'Why is it being sent back to the previous level?', '');
+    if(!reason) return;
+    r = await ciRpc('ci_send_back', { p_id:id, p_reason:reason }); msg = 'Sent back.';
+  }else if(act === 'cancel'){
+    const reason = prompt('Why is this invoice cycle being cancelled? (It can only be cancelled while no money has been received.)', '');
+    if(!reason) return;
+    r = await ciRpc('ci_cancel', { p_id:id, p_reason:reason }); msg = 'Cancelled.';
+  }
+  if(r.ok){ await ciRefresh(); showBanner('ciBillBanner', msg, 'success'); }
+}
+
+function attachCustomerInvEvents(){
+  const page = document.getElementById('customerInvView'), ov = document.getElementById('ciBillOverlay');
+  if(!page || !ov) return;
+  page.addEventListener('click', (e)=> {
+    const tab = e.target.closest('[data-ci-tab]'); if(tab){ ciTab = tab.dataset.ciTab; ciRender(); return; }
+    if(e.target.closest('#ciRefreshBtn')){ ciLoad().then(ciRender); return; }
+    if(e.target.closest('#ciStartBtn')){ ciOpenStart(); return; }
+    const k = e.target.closest('[data-ci-kpi]'); if(k){ ciFilter.kpi = ciFilter.kpi === k.dataset.ciKpi ? '' : k.dataset.ciKpi; ciRender(); return; }
+    if(e.target.closest('#cifClear')){ ciFilter = { kpi:'', contract:'', status:'', month:'', q:'' }; ciRender(); return; }
+    if(e.target.closest('[data-ci-addc]')){ ciOpenSetup(null); return; }
+    const ec = e.target.closest('[data-ci-editc]'); if(ec){ ciOpenSetup(Number(ec.dataset.ciEditc)); return; }
+    const op = e.target.closest('[data-ci-open]'); if(op) ciOpen(Number(op.dataset.ciOpen));
+  });
+  page.addEventListener('change', (e)=> {
+    if(e.target.id === 'cifContract') ciFilter.contract = e.target.value; else if(e.target.id === 'cifMonth') ciFilter.month = e.target.value; else if(e.target.id === 'cifStatus') ciFilter.status = e.target.value; else return;
+    ciRender();
+  });
+  page.addEventListener('input', (e)=> {
+    if(e.target.id === 'cifQ'){ ciFilter.q = e.target.value; const pos = e.target.selectionStart; ciRender(); const q = document.getElementById('cifQ'); if(q){ q.focus(); q.setSelectionRange(pos, pos); } }
+  });
+  let browseKind = '';
+  ov.addEventListener('click', async (e)=> {
+    if(e.target.id === 'ciBillOverlay'){ ciCloseInvoice(); return; }
+    const t = e.target;
+    const act = t.closest('[data-ci-act]'); if(act){ ciAct(act.dataset.ciAct, act); return; }
+    const f = t.closest('[data-ci-file]'); if(f){ e.preventDefault(); vbOpenFile(f.dataset.ciFile); return; }
+    const br = t.closest('[data-ci-browse]'); if(br){ browseKind = br.dataset.ciBrowse; const inp = document.getElementById('ci-file-input'); if(inp) inp.click(); return; }
+    const rm = t.closest('[data-ci-rmfile]');
+    if(rm){
+      if(!confirm('Remove this file?')) return;
+      const { error } = await db.rpc('ci_remove_file', { p_file_id:Number(rm.dataset.ciRmfile) });
+      if(error){ showBanner('ciBillBanner', error.message, 'error'); return; }
+      ciCur.files = ciCur.files.filter(x=> String(x.id) !== rm.dataset.ciRmfile); ciRefreshFileLists(); return;
+    }
+    if(t.closest('[data-ci-addother]')){ document.getElementById('ci2-other').insertAdjacentHTML('beforeend', ciOtherRowHtml({})); return; }
+    const ro = t.closest('[data-ci-rmother]'); if(ro){ ro.closest('tr').remove(); ciL2Live(); return; }
+    if(t.closest('[data-ci-addded]')){ document.getElementById('ci5-rows').insertAdjacentHTML('beforeend', ciDedRowHtml({ kind:'other' })); return; }
+    const rd = t.closest('[data-ci-rmded]'); if(rd){ rd.closest('tr').remove(); ciL5Live(); return; }
+    const vd = t.closest('[data-ci-void]');
+    if(vd){
+      const reason = prompt('Why is this receipt entry being cancelled?', ''); if(!reason) return;
+      const r = await ciRpc('ci_void_receipt', { p_receipt_id:Number(vd.dataset.ciVoid), p_reason:reason });
+      if(r.ok){ await ciRefresh(); showBanner('ciBillBanner', 'Receipt cancelled.', 'success'); }
+    }
+  });
+  ov.addEventListener('input', (e)=> {
+    if(e.target.classList.contains('vb-n')) vbFormatTyped(e.target);
+    if(e.target.id === 'ci1-ours' || e.target.id === 'ci1-reco') ci1Live();
+    if(e.target.closest('#ciBillBody') && /^ci2-/.test(e.target.id || '') || e.target.classList.contains('ci2-oamt') || e.target.classList.contains('ci2-olabel')) ciL2Live();
+    if(e.target.classList.contains('ci5-amt')) ciL5Live();
+  });
+  ov.addEventListener('change', (e)=> {
+    if(e.target.id === 'ci-file-input'){ ciAddFiles(e.target.files, browseKind); e.target.value = ''; return; }
+    if(e.target.classList.contains('ci5-kind')) ciL5Live();
+  });
+  ov.addEventListener('dragover', (e)=> { const z = e.target.closest('[data-ci-drop]'); if(z){ e.preventDefault(); z.classList.add('over'); } });
+  ov.addEventListener('dragleave', (e)=> { const z = e.target.closest('[data-ci-drop]'); if(z) z.classList.remove('over'); });
+  ov.addEventListener('drop', (e)=> { const z = e.target.closest('[data-ci-drop]'); if(z){ e.preventDefault(); z.classList.remove('over'); ciAddFiles(e.dataTransfer.files, z.dataset.ciDrop); } });
+  document.getElementById('ciBillCloseBtn').addEventListener('click', ciCloseInvoice);
+  document.getElementById('ciContractCloseBtn').addEventListener('click', ()=> { document.getElementById('ciContractOverlay').style.display = 'none'; });
+  document.getElementById('ciContractSaveBtn').addEventListener('click', ciSaveSetup);
+  document.getElementById('ciContractOverlay').addEventListener('input', (e)=> { if(e.target.classList.contains('vb-n')) vbFormatTyped(e.target); });
+  document.getElementById('ciNewCloseBtn').addEventListener('click', ()=> { document.getElementById('ciNewOverlay').style.display = 'none'; });
+  document.getElementById('ciNewOneBtn').addEventListener('click', ()=> ciStart(false));
+  document.getElementById('ciNewAllBtn').addEventListener('click', ()=> ciStart(true));
 }
 
 // ==================== INSURANCE MGNT ====================
@@ -15425,6 +16110,7 @@ function switchView(viewId){
   document.querySelectorAll('[data-task-sub]').forEach(b=> b.classList.toggle('active', b.dataset.taskSub === viewId));
   if(viewId === 'homeView') renderHome();
   if(viewId === 'billsView'){ vbRenderStaff(); vbLoad().then(vbRenderStaff).catch(()=>{}); }
+  if(viewId === 'customerInvView'){ ciRender(); ciLoad().then(ciRender).catch(()=>{}); }
   if(viewId === 'insuranceMgmtView') imStart();
   if(viewId === 'timeAnalysisView') renderTimeAnalysis();
   if(viewId === 'lettersView') renderLetters();
@@ -15441,6 +16127,7 @@ function taApplySubnav(){
   document.querySelectorAll('[data-task-sub="timeAnalysisView"]').forEach(b=> { b.style.display = canTime ? '' : 'none'; });
   const nb = document.getElementById('newTaskBtn'); if(nb) nb.style.display = canNew ? '' : 'none';
   const nav = document.getElementById('taskMenuWrap'); if(nav) nav.style.display = (canDash || canTime) ? '' : 'none';
+  const ciNav = document.getElementById('navCI'); if(ciNav) ciNav.style.display = (!vbIsVendor() && (userCanSeeTab(myProfile, 'customerInvView') || ciHasRole())) ? '' : 'none';
   const vbNav = document.getElementById('navBills'); if(vbNav) vbNav.style.display = (!vbIsVendor() && (userCanSeeTab(myProfile, 'billsView') || vbStaffHasRole())) ? '' : 'none';
 }
 
@@ -15518,6 +16205,7 @@ async function onSignedIn(){
     }
     if(userCanSeeTab(myProfile, 'projectsView')) await pmStartup();
     try{ await vbLoad(); taApplySubnav(); }catch(e){ console.warn('vendor bills:', e); }
+    try{ await ciLoad(); taApplySubnav(); }catch(e){ console.warn('customer invoices:', e); }
     await loadNotifications();
     if(notificationPollTimer) clearInterval(notificationPollTimer);
     notificationPollTimer = setInterval(loadNotifications, 60000);
@@ -18387,6 +19075,7 @@ function init(){
   ['cloudAlertCloseBtn', 'cloudAlertOkBtn'].forEach(id=> document.getElementById(id).addEventListener('click', ()=> { document.getElementById('cloudAlertOverlay').style.display = 'none'; }));
   attachHomeEvents();
   attachBillsEvents();
+  attachCustomerInvEvents();
   document.getElementById('newTaskCloseBtn').addEventListener('click', requestCloseNewTask);
   // the task closure window (closes only with its Close button, like the New Task window)
   document.getElementById('tcCloseBtn').addEventListener('click', ()=> closeTaskClosure(false));
