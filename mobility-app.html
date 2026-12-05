@@ -648,6 +648,16 @@
   .vb-doc-head{display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:4px;}
   .vb-doc-head b{font-size:calc(13.5px * var(--fs));}
   .vb-doc .pm-drop{margin-top:6px; padding:8px 10px;}
+  .vb-board{border-collapse:collapse; width:100%; font-size:calc(11.5px * var(--fs));}
+  .vb-board th{text-align:center; white-space:normal; padding:6px 4px; line-height:1.2;}
+  .vb-board th.l, .vb-board td.l{text-align:left;}
+  .vb-board td{padding:5px 6px; vertical-align:middle;}
+  .vb-board td.vbb{text-align:center; min-width:76px; max-width:112px; border:1px solid var(--border); line-height:1.25;}
+  .vb-board td.vbb.g{background:var(--ontrack-bg); color:var(--ontrack); box-shadow:inset 3px 0 0 var(--ontrack); font-weight:500;}
+  .vb-board td.vbb.r{background:var(--overdue-bg); color:var(--overdue); box-shadow:inset 3px 0 0 var(--overdue); font-weight:600;}
+  .vb-board td.vbb small{display:block; font-weight:400; opacity:.85; font-size:10px;}
+  .vb-board tr[data-vb-open]:hover td.l{background:var(--panel-2);}
+  .vb-legend{display:inline-block; width:12px; height:12px; border-radius:3px; vertical-align:-2px; margin:0 4px 0 12px;}
   .vb-doc-row{display:flex; gap:8px; align-items:center; padding:6px 0; border-bottom:1px dashed var(--border);}
   .vb-doc-row .vb-doc-label{flex:1; min-width:0;}
   .vb-doc-row input[type=text]{width:100%;}
@@ -3611,7 +3621,7 @@ function populateDetailWhoReviewerSelects(){
 let vbAvailable = true;
 let vbContracts = [], vbBills = [];
 let vbTab = 'bills';                              // staff page: 'bills' | 'contracts'
-let vbFilter = { kpi:'', status:'', vendor:'', q:'', kind:'' };
+let vbFilter = { kpi:'', status:'', vendor:'', q:'', kind:'', exp:'', board:false, month:null };      // board: the status board instead of the bill list; month: null = latest, '' = all months
 let vbCur = null;                                 // the bill open in the window: { bill, contract, lines, messages, events, files, payments }
 let vbDraft = null;                               // vendor's unsaved edits while the window is open: { km:{model:km}, extra:[...] }
 let vbPendingUploads = [];                        // files chosen but not yet uploaded: [{file, kind}]
@@ -3897,6 +3907,7 @@ async function vbLoad(){
   const b = await db.from('vb_bills').select('*').order('created_at', { ascending:false });
   if(b.error) throw b.error;
   vbContracts = c.data || []; vbBills = b.data || []; vbAvailable = true;
+  vbBoardPays = null;
   vbMisData = null;                                                                 // the MIS reloads its extra data (payments, driver lines) after any change
   vbUpdateNavBadge();
   return true;
@@ -4645,7 +4656,10 @@ function vbRenderStaff(){
   if(vbTab === 'mis' && myProfile && myProfile.is_admin){ vbRenderMis(box); return; }
 
   const today = vbToday();
-  const live = vbBills.filter(b=> b.status !== 'draft');            // staff never see vendor drafts (the database hides them too)
+  const live = vbBills.filter(b=> b.status !== 'draft');            // staff never see vendor drafts (the database hides them too) ...
+  const isAdm = !!(myProfile && myProfile.is_admin);
+  const drafts = isAdm ? vbBills.filter(b=> b.status === 'draft') : [];       // ... except the admin, who also sees the drafts still with the bidder
+  const listAll = live.concat(drafts);
   const inProc = b=> b.status === 'approved' && ['grn', 'booking', 'sap_payment'].indexOf(vbProcStage(b)) >= 0;      // approved, with GRN / accounts / SAP payment
   const atPay = b=> b.status === 'approved' && vbProcStage(b) === 'payment' && b.pay_status !== 'paid';             // at the payment step
   const cnt = {
@@ -4661,21 +4675,29 @@ function vbRenderStaff(){
     unpaid: live.filter(atPay).length,
     overdue: live.filter(b=> b.status === 'approved' && b.pay_status !== 'paid' && b.due_date && b.due_date < today).length,
     paid: live.filter(b=> b.status === 'approved' && b.pay_status === 'paid').length,
-    feepend: live.filter(vbFeePending).length
+    feepend: live.filter(vbFeePending).length,
+    draft: drafts.length
   };
   const owed = list=> list.reduce((n, b)=> n + Number(b.net_payable) - Number(b.paid_amount), 0);
   const payable = owed(live.filter(atPay)), inProcAmt = owed(live.filter(inProc));
   const procBy = st=> live.filter(b=> b.status === 'approved' && vbProcStage(b) === st).length;
   const cards = [['me', 'Needs my action', cnt.me, 'accent'], ['submitted', 'Awaiting review', cnt.submitted, 'duesoon'], ['review', 'Under review', cnt.review, 'pending'], ...(cnt.verified1 || vbFilter.kpi === 'verified1' ? [['verified1', 'Awaiting Verifier 2', cnt.verified1, 'pending']] : []), ...(cnt.verified2 || vbFilter.kpi === 'verified2' ? [['verified2', 'Awaiting Verifier 3', cnt.verified2, 'pending']] : []), ['query', 'Query with vendor', cnt.query, 'overdue'],
-    ['verified', 'Awaiting Approver 1', cnt.verified, 'pending'], ['approved1', 'Awaiting Approver 2', cnt.approved1, 'pending'], ['proc', 'GRN / SAP stages', cnt.proc, 'duesoon'], ['unpaid', 'Payment pending', cnt.unpaid, 'duesoon'], ['overdue', 'Payment overdue', cnt.overdue, 'overdue'], ['paid', 'Paid', cnt.paid, 'ontrack'], ...(cnt.feepend || vbFilter.kpi === 'feepend' ? [['feepend', 'Fee bill pending', cnt.feepend, 'duesoon']] : [])];
+    ['verified', 'Awaiting Approver 1', cnt.verified, 'pending'], ['approved1', 'Awaiting Approver 2', cnt.approved1, 'pending'], ['proc', 'GRN / SAP stages', cnt.proc, 'duesoon'], ['unpaid', 'Payment pending', cnt.unpaid, 'duesoon'], ['overdue', 'Payment overdue', cnt.overdue, 'overdue'], ['paid', 'Paid', cnt.paid, 'ontrack'], ...(cnt.feepend || vbFilter.kpi === 'feepend' ? [['feepend', 'Fee bill pending', cnt.feepend, 'duesoon']] : []), ...(isAdm ? [['draft', 'Draft at bidder', cnt.draft, 'closed']] : [])];
   const kpiHtml = '<div class="kpi-row" style="grid-template-columns:repeat(auto-fit,minmax(140px,1fr));">' + cards.map(c=>
     '<div class="kpi ' + (c[3] === 'accent' ? 'total' : c[3]) + (vbFilter.kpi === c[0] ? ' vb-kpi-on' : '') + '" data-vb-kpi="' + c[0] + '" style="cursor:pointer;"><div class="kpi-label">' + c[1] + '</div><div class="kpi-value">' + c[2] + '</div>'
     + (c[0] === 'feepend' ? '<div class="kpi-sub">months billed with 0 KM</div>' : '')
+    + (c[0] === 'draft' ? '<div class="kpi-sub">not submitted yet</div>' : '')
     + (c[0] === 'unpaid' ? '<div class="kpi-sub">' + vbRs(payable) + ' to pay</div>' : '')
     + (c[0] === 'proc' ? '<div class="kpi-sub">GRN ' + procBy('grn') + ' · Booking ' + procBy('booking') + ' · SAP pay ' + procBy('sap_payment') + (inProcAmt ? ' · ' + vbRs(inProcAmt) : '') + '</div>' : '') + '</div>').join('') + '</div>';
 
-  let rows = live.filter(b=> {
+  const months = [...new Set(listAll.map(b=> String(b.period_month).slice(0, 7)))].sort().reverse();
+  const mon = vbFilter.month == null ? (vbFilter.board ? (months[0] || '') : '') : vbFilter.month;          // the board opens on the latest month; the list on all months
+  const expOk = c=> !vbFilter.exp || (vbFilter.exp === '__none' ? !String(c && c.expense_head || '').trim() : String(c && c.expense_head || '').trim() === vbFilter.exp);
+  let rows = listAll.filter(b=> {
     const c = vbContract(b.contract_id);
+    if(!expOk(c)) return false;
+    if(mon && String(b.period_month).slice(0, 7) !== mon) return false;
+    if(vbFilter.kpi === 'draft' && b.status !== 'draft') return false;
     if(vbFilter.kpi === 'me' && !vbNeedsMe(b)) return false;
     if(vbFilter.kpi === 'submitted' && b.status !== 'submitted') return false;
     if(vbFilter.kpi === 'review' && b.status !== 'under_review') return false;
@@ -4703,12 +4725,12 @@ function vbRenderStaff(){
   rows.sort((a, b)=> (vbNeedsMe(b) - vbNeedsMe(a)) || String(b.submitted_at || b.created_at).localeCompare(String(a.submitted_at || a.created_at)));
 
   const contractOpts = '<option value="">All contracts</option>' + vbContracts.map(c=> '<option value="' + c.id + '"' + (String(c.id) === vbFilter.vendor ? ' selected' : '') + '>' + pmEsc(c.vendor_name + ' — ' + (c.depot_name || '')) + '</option>').join('');
-  const statusOpts = '<option value="">Any status</option>' + Object.keys(VB_STATUS).filter(k=> k !== 'draft' && (k !== 'rejected' || vbBills.some(b=> b.status === 'rejected'))).map(k=> '<option value="' + k + '"' + (k === vbFilter.status ? ' selected' : '') + '>' + VB_STATUS[k].label + '</option>').join('');
-  const tbl = rows.length ? '<div class="table-wrap"><table><thead><tr><th>Bill</th><th>Vendor / depot</th><th>Month</th><th>Invoice</th><th style="text-align:right;">Claimed</th><th style="text-align:right;">Net payable</th><th>Status</th><th>Age / due</th><th></th></tr></thead><tbody>'
+  const statusOpts = '<option value="">Any status</option>' + Object.keys(VB_STATUS).filter(k=> (k !== 'draft' || isAdm) && (k !== 'rejected' || vbBills.some(b=> b.status === 'rejected'))).map(k=> '<option value="' + k + '"' + (k === vbFilter.status ? ' selected' : '') + '>' + VB_STATUS[k].label + '</option>').join('');
+  const tblList = rows.length ? '<div class="table-wrap"><table><thead><tr><th>Bill</th><th>Vendor / depot</th><th>Month</th><th>Invoice</th><th style="text-align:right;">Claimed</th><th style="text-align:right;">Net payable</th><th>Status</th><th>Age / due</th><th></th></tr></thead><tbody>'
     + rows.map(b=> {
       const c = vbContract(b.contract_id) || {};
       const age = b.submitted_at ? Math.max(0, Math.round((Date.now() - new Date(b.submitted_at).getTime()) / 86400000)) : null;
-      const dueTxt = b.status === 'approved' && b.pay_status !== 'paid' && b.due_date ? 'due ' + fmtDate(b.due_date) : (b.status === 'approved' ? '' : age != null ? age + 'd since submitted' : '');
+      const dueTxt = b.status === 'approved' && b.pay_status !== 'paid' && b.due_date ? 'due ' + fmtDate(b.due_date) : (b.status === 'approved' ? '' : b.status === 'draft' ? 'with the bidder, since ' + fmtDate(b.created_at) : age != null ? age + 'd since submitted' : '');
       return '<tr data-vb-open="' + b.id + '" style="cursor:pointer;">'
         + '<td style="font-family:\'IBM Plex Mono\',monospace; font-size:12px;">' + pmEsc(b.bill_no) + (b.version > 1 ? ' <span class="pm-sub">v' + b.version + '</span>' : '') + '</td>'
         + '<td><b>' + pmEsc(c.vendor_name || '—') + '</b><div class="pm-sub">' + pmEsc(c.depot_name || '') + '</div>' + vbKindLine(b) + '</td>'
@@ -4718,15 +4740,96 @@ function vbRenderStaff(){
         + '<td>' + vbStatusChip(b) + (vbNeedsMe(b) ? ' <span class="pm-chip warn">your move</span>' : '') + '</td>'
         + '<td class="pm-sub">' + pmEsc(dueTxt) + '</td><td><button type="button" class="btn small" data-vb-open="' + b.id + '">Open</button></td></tr>';
     }).join('') + '</tbody></table></div>'
-    : '<div class="empty-state">' + (live.length ? 'No bills match this view.' : (vbContracts.length ? 'No bills have been submitted yet.' : 'No billing contract has been set up yet.' + ((myProfile && myProfile.is_admin) ? ' Open the Contracts tab to set one up for an awarded tender.' : ''))) + '</div>';
+    : '<div class="empty-state">' + (listAll.length ? 'No bills match this view.' : (vbContracts.length ? 'No bills have been submitted yet.' : 'No billing contract has been set up yet.' + ((myProfile && myProfile.is_admin) ? ' Open the Contracts tab to set one up for an awarded tender.' : ''))) + '</div>';
+  // the status board: a month at a time (contracts with no bill yet show as "Not started"), or every month
+  const extra = [];
+  if(vbFilter.board && mon && !vbFilter.status && !vbFilter.kpi){
+    const ql = vbFilter.q.toLowerCase();
+    vbContracts.filter(c=> c.status === 'active' && String(c.start_date).slice(0, 7) <= mon && (!c.end_date || String(c.end_date).slice(0, 7) >= mon)
+        && (!vbFilter.vendor || String(c.id) === vbFilter.vendor) && expOk(c) && (!ql || ((c.vendor_name || '') + ' ' + (c.depot_name || '')).toLowerCase().indexOf(ql) >= 0)).forEach(c=> {
+      const monthly = listAll.find(b=> b.contract_id === c.id && b.status !== 'rejected' && !vbIsFee(b) && String(b.period_month).slice(0, 7) === mon);
+      if(!monthly && vbFilter.kind !== 'fee' && vbFilter.kind !== 'feepend' && vbFilter.kind !== 'monthly') extra.push({ b:null, c, mon });
+      else if(!monthly && vbFilter.kind === 'monthly') extra.push({ b:null, c, mon });
+      if(monthly && vbFeePending(monthly) && (!vbFilter.kind || vbFilter.kind === 'fee')) extra.push({ b:null, c, mon, fee:true });
+    });
+  }
+  const tbl = vbFilter.board ? vbBoardHtml(rows, mon, extra) : tblList;
+  const heads = vbExpenseHeads(), noHead = vbContracts.some(c=> !String(c.expense_head || '').trim());
+  const expOpts = '<option value="">All expense types</option>' + heads.map(h=> '<option value="' + pmEsc(h) + '"' + (h === vbFilter.exp ? ' selected' : '') + '>' + pmEsc(h) + '</option>').join('') + (noHead && heads.length ? '<option value="__none"' + (vbFilter.exp === '__none' ? ' selected' : '') + '>(not set)</option>' : '');
 
   box.innerHTML = kpiHtml
     + '<div class="filter-bar" style="margin-bottom:12px;"><div class="filter-group"><label>Contract</label><select class="filter-input" id="vbfContract">' + contractOpts + '</select></div>'
     + (vbBills.some(b=> vbIsFee(b) || b.mgmt_fee_separate) || vbFilter.kind ? '<div class="filter-group"><label>Bill type</label><select class="filter-input" id="vbfKind">' + [['', 'All bills'], ['monthly', 'Monthly bills'], ['fee', 'Management fee bills'], ['feepend', 'Management fee pending']].map(o=> '<option value="' + o[0] + '"' + (o[0] === (vbFilter.kind || '') ? ' selected' : '') + '>' + o[1] + '</option>').join('') + '</select></div>' : '')
+    + '<div class="filter-group"><label>Expense type</label><select class="filter-input" id="vbfExp">' + expOpts + '</select></div>'
     + '<div class="filter-group"><label>Status</label><select class="filter-input" id="vbfStatus">' + statusOpts + '</select></div>'
+    + '<div class="filter-group"><label>Month</label><select class="filter-input" id="vbfMonth"><option value=""' + (mon === '' ? ' selected' : '') + '>All months</option>' + months.map(m=> '<option value="' + m + '"' + (m === mon ? ' selected' : '') + '>' + vbMonth(m + '-01') + '</option>').join('') + '</select></div>'
     + '<div class="filter-group grow"><label>Search</label><input type="text" class="filter-input" id="vbfQ" placeholder="Vendor, depot, bill no., invoice no." value="' + pmEsc(vbFilter.q) + '"></div>'
-    + (vbFilter.kpi || vbFilter.status || vbFilter.vendor || vbFilter.q || vbFilter.kind ? '<button type="button" class="btn small" id="vbfClear" style="align-self:flex-end;">✕ Clear</button>' : '') + '</div>'
+    + (vbFilter.kpi || vbFilter.status || vbFilter.vendor || vbFilter.q || vbFilter.kind || vbFilter.exp || vbFilter.month != null ? '<button type="button" class="btn small" id="vbfClear" style="align-self:flex-end;">✕ Clear</button>' : '')
+    + '<button type="button" class="btn small' + (vbFilter.board ? ' primary' : '') + '" id="vbfBoard" style="align-self:flex-end;">' + (vbFilter.board ? '☰ Bill list' : '📊 Status board') + '</button></div>'
     + tbl;
+}
+
+// ---------- company side: the status board (one row per bill; green = steps done, red = where the bill is now and who has to act) ----------
+const VB_BOARD_COLS = ['Not started', 'Draft', 'Submitted', 'Under Review', 'Verifier 2', 'Verifier 3', 'Approver 1', 'Approver 2', 'GRN', 'Booked in SAP', 'SAP Payment', 'Paid'];
+function vbBoardPos(b, c){
+  const bidder = 'Operator', staff = f=> (c[f] ? pmWho(c[f]) : 'Admin');
+  if(!b) return { idx:0, who:bidder };
+  switch(b.status){
+    case 'draft': return { idx:1, who:bidder };
+    case 'submitted': return { idx:3, who:staff('verifier_id') };            // once submitted, the bill is shown as under review
+    case 'under_review': return { idx:3, who:staff('verifier_id') };
+    case 'query': return { idx:3, who:bidder, note:'Query with vendor' };
+    case 'verified1': return { idx:4, who:staff('verifier2_id') };
+    case 'verified2': return { idx:5, who:staff('verifier3_id') };
+    case 'verified': return { idx:6, who:staff('approver_id') };
+    case 'approved1': return { idx:7, who:staff('approver2_id') };
+    case 'approved': {
+      const st = vbProcStage(b);
+      if(st === 'grn') return { idx:8, who:staff('grn_user_id') };
+      if(st === 'booking') return { idx:9, who:staff('booker_id') };
+      if(st === 'sap_payment') return { idx:10, who:staff('sap_payer_id') };
+      if(st === 'payment') return { idx:11, who:staff('payer_id'), note:b.pay_status === 'partial' ? 'Part paid' : '' };
+      return { idx:12 };                         // paid: everything is green
+    }
+    default: return { idx:12 };
+  }
+}
+// the date of each step (Not started: a tick only; Draft and Submitted: the date the bidder submitted it; the rest: when that person completed it; bill columns; the payment date comes from the payments, loaded when the board is first shown)
+let vbBoardPays = null, vbBoardPaysLoading = false;
+async function vbBoardLoadPays(){
+  if(vbBoardPays || vbBoardPaysLoading) return;
+  vbBoardPaysLoading = true;
+  try{
+    const ps = await vbMisFetchAll(()=> db.from('vb_payments').select('id,bill_id,paid_on,voided').order('id'));
+    const m = {}; ps.filter(p=> !p.voided).forEach(p=> { const d = String(p.paid_on).slice(0, 10); if(!m[p.bill_id] || d > m[p.bill_id]) m[p.bill_id] = d; });
+    vbBoardPays = m;
+  }catch(e){ console.error('Payment dates for the board:', e); vbBoardPays = {}; }
+  finally{ vbBoardPaysLoading = false; }
+  if(vbTab === 'bills' && vbFilter.board) vbRenderStaff();
+}
+function vbBoardDate(i, b){
+  if(!b) return null;
+  return [null, b.submitted_at || b.created_at, b.submitted_at, b.ver1_at || b.verified_at || b.review_started_at, b.ver2_at, b.ver3_at, b.appr1_at || b.approved_at, b.approved_at,
+    b.grn_at || b.grn_date, b.booked_at || b.booking_date, b.sap_paid_at || b.sap_pay_date, vbBoardPays && vbBoardPays[b.id]][i] || null;
+}
+function vbBoardHtml(rows, mon, extra){
+  vbBoardLoadPays();
+  const items = rows.filter(b=> b.status !== 'rejected' && (!mon || String(b.period_month).slice(0, 7) === mon)).map(b=> ({ b, c:vbContract(b.contract_id) || {} })).concat(extra);
+  const monOf = it=> String(it.b ? it.b.period_month : it.mon).slice(0, 7);
+  items.sort((x, y)=> String(x.c.depot_name || '').localeCompare(String(y.c.depot_name || '')) || String(x.c.vendor_name || '').localeCompare(String(y.c.vendor_name || '')) || monOf(y).localeCompare(monOf(x)) || (vbIsFee(x.b || {}) ? 1 : 0) - (vbIsFee(y.b || {}) ? 1 : 0));
+  if(!items.length) return '<div class="empty-state">No bills match this view.</div>';
+  const skipped = (i, c, b)=> !!b && ((i === 4 && !vbHasV2(c) && !b.ver2_by) || (i === 5 && !vbHasV3(c) && !b.ver3_by) || (i === 7 && !vbHasApprover2(c)) || (i === 8 && !c.grn_user_id && !b.grn_no) || (i === 9 && !c.booker_id && !b.booking_no) || (i === 10 && !c.sap_payer_id && !b.sap_pay_no));
+  const body = items.map((it, k)=> {
+    const { b, c } = it, pos = vbBoardPos(b, c);
+    const cells = VB_BOARD_COLS.map((col, i)=> i < pos.idx ? '<td class="vbb g">' + (skipped(i, c, b) ? 'skipped' : (vbBoardDate(i, b) ? fmtDate(vbBoardDate(i, b)) : '✓')) + '</td>'
+      : i === pos.idx ? '<td class="vbb r" title="' + pmEsc(col + ' — ' + pos.who + (pos.note ? ' (' + pos.note + ')' : '')) + '">' + pmEsc(pos.who) + (pos.note ? '<small>' + pmEsc(pos.note) + '</small>' : '') + '</td>'
+      : '<td class="vbb"></td>').join('');
+    const sub = b ? '<div class="pm-sub">' + pmEsc(b.bill_no) + '</div>' + vbKindLine(b)
+      : '<div class="pm-sub">No ' + (it.fee ? 'management fee ' : '') + 'bill yet</div>';
+    return '<tr' + (b ? ' data-vb-open="' + b.id + '" style="cursor:pointer;"' : '') + '><td class="l">' + (k + 1) + '</td><td class="l">' + pmEsc(c.depot_name || '—') + '</td><td class="l"><b>' + pmEsc(c.vendor_name || '—') + '</b>' + (c.expense_head ? ' <span class="pm-chip">' + pmEsc(c.expense_head) + '</span>' : '') + sub + '</td><td class="l" style="white-space:nowrap;">' + vbMonth(b ? b.period_month : it.mon + '-01') + '</td>' + cells + '</tr>';
+  }).join('');
+  return '<div class="pm-sub" style="margin-bottom:6px;"><span class="vb-legend" style="background:var(--ontrack); margin-left:0;"></span>done, with the date it was completed<span class="vb-legend" style="background:var(--overdue);"></span>where the bill is now — the name is the person who has to act (the vendor, when it is with him)<span class="pm-sub" style="margin-left:12px;">Click a row to open the bill.</span></div>'
+    + '<div class="table-wrap"><table class="vb-board"><thead><tr><th class="l">Sl</th><th class="l">Location</th><th class="l">Vendor</th><th class="l">Month</th>' + VB_BOARD_COLS.map(t=> '<th>' + t + '</th>').join('') + '</tr></thead><tbody>' + body + '</tbody></table></div>';
 }
 
 // ---------- company side: contracts (admin) ----------
@@ -6146,7 +6249,8 @@ function attachBillsEvents(){
     const cfg = e.target.closest('[data-vb-cfg]'); if(cfg){ vbCfgFilter.cfg = vbCfgFilter.cfg === cfg.dataset.vbCfg ? '' : cfg.dataset.vbCfg; vbRenderStaff(); return; }
     if(e.target.closest('#vbcfClear')){ vbCfgFilter = { cfg:'', status:'', q:'' }; vbRenderStaff(); return; }
     const kpi = e.target.closest('[data-vb-kpi]'); if(kpi){ vbFilter.kpi = vbFilter.kpi === kpi.dataset.vbKpi ? '' : kpi.dataset.vbKpi; vbRenderStaff(); return; }
-    if(e.target.closest('#vbfClear')){ vbFilter = { kpi:'', status:'', vendor:'', q:'', kind:'' }; vbRenderStaff(); return; }
+    if(e.target.closest('#vbfClear')){ vbFilter = { kpi:'', status:'', vendor:'', q:'', kind:'', exp:'', board:vbFilter.board, month:null }; vbRenderStaff(); return; }
+    if(e.target.closest('#vbfBoard')){ vbFilter.board = !vbFilter.board; vbRenderStaff(); return; }
     if(e.target.closest('[data-vb-addlegacy]')){ vbOpenLegacy(null); return; }
     const su = e.target.closest('[data-vb-setup]'); if(su){ vbOpenSetup(Number(su.dataset.vbSetup), null); return; }
     const ec = e.target.closest('[data-vb-editc]'); if(ec){ vbOpenSetup(null, Number(ec.dataset.vbEditc)); return; }
@@ -6156,6 +6260,8 @@ function attachBillsEvents(){
     if(e.target.id === 'vbfContract'){ vbFilter.vendor = e.target.value; vbRenderStaff(); }
     else if(e.target.id === 'vbfStatus'){ vbFilter.status = e.target.value; vbRenderStaff(); }
     else if(e.target.id === 'vbfKind'){ vbFilter.kind = e.target.value; vbRenderStaff(); }
+    else if(e.target.id === 'vbfExp'){ vbFilter.exp = e.target.value; vbRenderStaff(); }
+    else if(e.target.id === 'vbfMonth'){ vbFilter.month = e.target.value; vbRenderStaff(); }
     else if(e.target.dataset && e.target.dataset.misF){ vbMisFilter[e.target.dataset.misF] = e.target.value; vbRenderStaff(); }
     else if(e.target.id === 'vbcfStatus'){ vbCfgFilter.status = e.target.value; vbRenderStaff(); }
   });
