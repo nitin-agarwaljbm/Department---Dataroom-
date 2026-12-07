@@ -3992,7 +3992,7 @@ async function vbUploadFile(billId, kind, file, contractId){
   if(!res.ok || !out.url) throw new Error(out.error || '"' + file.name + '" could not be uploaded (' + res.status + ').');
   return out;
 }
-// company staff open a file in OneDrive (the vendor does not get links; he already has his own copies)
+// open a file stored in OneDrive (a new tab; the link itself is made by the upload flow)
 function vbOpenFile(url){
   if(/^https:\/\//i.test(url || '')) window.open(url, '_blank', 'noopener');
 }
@@ -4136,8 +4136,7 @@ function vbKindLabel(kind, c){
 const vbVendorKind = k=> k === 'invoice' || k === 'support' || /^doc:/.test(k);
 
 function vbFileLineHtml(f, removable){
-  const vendorSide = vbIsVendor();   // the vendor keeps his own copies; links into the company's OneDrive are for company staff
-  return '<div class="vb-file">' + (vendorSide ? '📎 ' + pmEsc(f.file_name) : '<a href="#" data-vb-file="' + pmEsc(f.url) + '">📎 ' + pmEsc(f.file_name) + '</a>')
+  return '<div class="vb-file">' + (f.url ? '<a href="#" data-vb-file="' + pmEsc(f.url) + '">📎 ' + pmEsc(f.file_name) + '</a>' : '📎 ' + pmEsc(f.file_name))      // everybody who can see the bill, the bidder included, can open its files (the OneDrive link decides who is let in)
     + ' <span class="pm-sub">· ' + Math.max(1, Math.round((f.size_bytes || 0) / 1024)) + ' KB · ' + pmEsc(fmtDateTime(f.created_at)) + '</span>'
     + (removable && f.uploaded_by === (myProfile && myProfile.id) ? ' <button type="button" class="btn small" data-vb-rmfile="' + f.id + '">✕</button>' : '') + '</div>';
 }
@@ -5793,6 +5792,7 @@ function vbRenderBill(){
   const vendorSide = vbIsVendor();
   const editable = vendorSide && (b.status === 'draft' || b.status === 'query');
   const reviewer = !vendorSide && vbCan(c, ['admin', 'verifier', 'approver']);
+  const viewOnly = !vendorSide && !vbRolesOf(c).length;          // ticked for the Vendor Bills tab but not on this contract's workflow: can look, cannot act or post
   const canCertify = !vendorSide && ((['under_review', 'verified'].indexOf(b.status) >= 0 && vbCan(c, ['admin', 'verifier', 'approver'])) || ((b.status === 'verified1' || b.status === 'verified2' || b.status === 'approved1') && vbCan(c, vbTurnRoles(b.status))));      // Verifier 1 and Approver 1, and Verifier 2 / 3 / Approver 2 on their turn, certify the amounts and add deductions
   const canVerifyHere = !vendorSide && (b.status === 'verified1' || b.status === 'verified2') && vbCan(c, vbTurnRoles(b.status));          // Verifier 2 / 3: see the certified table, tick their documents, verify or query
   const isPayer = !vendorSide && vbCan(c, ['admin', 'payer']);
@@ -5825,7 +5825,7 @@ function vbRenderBill(){
     + '<div class="pm-section-title">Conversation</div><div id="vb-thread" class="vb-thread">' + vbThreadHtml() + '</div>';
 
   // composer
-  if(b.status !== 'draft'){
+  if(b.status !== 'draft' && !viewOnly){
     const needsReply = vendorSide && b.status === 'query';
     p2 += '<div class="field" style="margin-top:8px;"><textarea id="vb-msg" placeholder="' + (needsReply ? 'Your response to the query (required)…' : vendorSide ? 'Write to the company…' : 'Write a message to the vendor, or a query…') + '"></textarea></div>'
       + (!vendorSide ? '<label style="display:flex; align-items:center; gap:6px; text-transform:none; letter-spacing:0; font-size:12px; margin-bottom:6px;"><input type="checkbox" id="vb-internal" style="width:auto;"> Internal note — the vendor will not see it</label>' : '');
@@ -5873,7 +5873,7 @@ function vbRenderBill(){
     else if(canVerifyHere) acts = btn('query', 'Raise query') + btn('verify', 'Verify', 'primary');
     else if(b.status === 'approved1' && vbCan(c, ['admin', 'approver2'])) acts = btn('query', 'Raise query') + btn('approve', vbApproveLabel(b, c), 'primary');
     else if(b.status === 'approved' && ps && ps !== 'grn' && ps !== 'done' && !(ps === 'payment' && Number(b.paid_amount) > 0) && vbCan(c, ['admin', vbProcDef(ps).role])) acts = btn('sendback', '↩ Send back one step');
-    if(b.status !== 'draft') acts += btn('comment', 'Send message');
+    if(b.status !== 'draft' && !viewOnly) acts += btn('comment', 'Send message');
   }
   document.getElementById('vbBillBody').innerHTML = body;
   document.getElementById('vbCompareBtn').style.display = vbVersions().length >= 2 ? '' : 'none';
