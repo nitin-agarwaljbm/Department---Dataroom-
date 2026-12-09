@@ -5006,6 +5006,16 @@ function vbBuildKmRule(tender, quote, lineItems, costItems){
 const vbRsS = n=> Number(n) < 0 ? '− ' + vbRs(-Number(n)) : vbRs(n);          // a deduction shown as "− ₹ ..."
 const vbRateS = n=> Number(n) < 0 ? '− ' + vbRate(-Number(n)) : vbRate(n);
 const vbRound2 = x=> x < 0 ? -Math.round(-x * 100 + 1e-9) / 100 : Math.round(x * 100 + 1e-9) / 100;     // money to 2 decimals, halves away from zero like the database
+// how a month's assured KM is worked out from the yearly KM per bus (chosen per contract, km_rule.assured_basis):
+//   month12 (default) = yearly KM ÷ 12, the same every month;  days365 = yearly KM × days in the billing month ÷ 365
+const vbBasisOf = rule=> rule && rule.assured_basis === 'days365' ? 'days365' : 'month12';
+const vbDaysIn = ym=> { const p = String(ym || '').slice(0, 10).split('-'); return p.length >= 2 && Number(p[1]) ? new Date(Number(p[0]), Number(p[1]), 0).getDate() : 30; };
+function vbAssuredPerBus(m, rule, period){
+  if(m.assured_per_bus_year == null) return Number(m.assured_per_bus_month || 0);
+  const y = Number(m.assured_per_bus_year) || 0;
+  return vbBasisOf(rule) === 'days365' && period ? y * vbDaysIn(period) / 365 : y / 12;
+}
+const vbBasisSelectHtml = (id, rule)=> '<div class="field"><label>Monthly assured KM is worked out as</label><select id="' + id + '"><option value="month12"' + (vbBasisOf(rule) === 'month12' ? ' selected' : '') + '>Yearly KM ÷ 12 (the same every month)</option><option value="days365"' + (vbBasisOf(rule) === 'days365' ? ' selected' : '') + '>Yearly KM × days in the billing month ÷ 365</option></select></div>';
 const vbPctOf = (rate, pct)=> { const v = rate * pct; return (v < 0 ? -Math.round(-v + 1e-9) : Math.round(v + 1e-9)) / 100; };   // rate x pct %, to 2 decimals (pct may be negative)
 function vbHasFee(c){ return !!(c && c.billing_mode === 'management' && c.km_rule && Number(c.km_rule.rate_per_km) > 0); }
 function vbDriversMaster(){ return vbMasters.find(m=> m.group === 'Manpower' && /^drivers?$/i.test(m.name.trim())) || null; }
@@ -5029,7 +5039,7 @@ function vbFeePanelHtml(rule){        // tender-based management contract: the f
     + '<div class="row2"><div class="field"><label>Management fee per KM (₹, excl. GST)</label>' + f('vbc-rate', rule.rate_per_km) + '</div><div class="field"><label>GST %</label>' + f('vbc-gst', rule.gst_rate) + '</div></div>'
     + '<div class="row2"><div class="field"><label>KM above assured <span style="text-transform:none; letter-spacing:0;">(additional fee, % of the fee per KM)</span></label>' + f('vbc-excess', rule.excess_pct != null ? rule.excess_pct : 100) + '</div>'
     + '<div class="field"><label>KM short of assured <span style="text-transform:none; letter-spacing:0;">(short-KM rate, % of the fee per KM: 0 = not paid, negative = deducted)</span></label>' + f('vbc-short', rule.short_pct != null ? rule.short_pct : 0, true) + '</div></div>'
-    + '<div class="field" style="max-width:260px;"><label>Fleet availability %</label>' + f('vbc-avail', rule.availability_pct) + '</div>'
+    + '<div class="row2"><div class="field"><label>Fleet availability %</label>' + f('vbc-avail', rule.availability_pct) + '</div>' + vbBasisSelectHtml('vbc-basis', rule) + '</div>'
     + '<div class="table-wrap"><table><thead><tr><th>Bus model</th><th>Buses</th><th>Assured KM / bus / year</th><th>Assured fleet KM / month (× availability)</th></tr></thead><tbody>'
     + (rule.models || []).map(m=> '<tr><td>' + pmEsc(m.model) + '</td><td>' + vbNum(m.buses) + '</td><td>' + vbNum(m.assured_per_bus_year) + '</td><td>' + vbNum(m.buses * (m.assured_per_bus_year || 0) / 12 * (rule.availability_pct != null ? rule.availability_pct : 100) / 100) + '</td></tr>').join('')
     + '</tbody></table></div>'
@@ -5049,8 +5059,9 @@ function vbFleetPanelHtml(rule, drv, show){
     + '<div class="row2"><div class="field"><label>Management fee per KM (₹, excl. GST)</label>' + f('vbm-fee', r.rate_per_km) + '</div><div class="field"><label>GST % on the fee</label>' + f('vbm-gst', r.gst_rate) + '</div></div>'
     + '<div class="row2"><div class="field"><label>KM above assured <span style="text-transform:none; letter-spacing:0;">(additional fee, % of the fee per KM)</span></label>' + f('vbm-excess', r.excess_pct != null ? r.excess_pct : 100) + '</div>'
     + '<div class="field"><label>KM short of assured <span style="text-transform:none; letter-spacing:0;">(short-KM rate, % of the fee per KM: 0 = not paid, negative = deducted)</span></label>' + f('vbm-short', r.short_pct != null ? r.short_pct : 0, true) + '</div></div>'
+    + '<div class="row2">' + vbBasisSelectHtml('vbm-basis', r) + '<div></div></div>'
     + '<div id="vbm-note" class="pm-meta" style="margin-top:6px;"></div>'
-    + '<div class="hint" style="font-size:11px; color:var(--faint); margin-top:6px;">Assured KM for a month = buses × assured KM per bus per year ÷ 12 × fleet availability %. The full fee is paid on the KM actually run (up to the assured KM); KM above it earn the additional fee; for KM short of it the short-KM rate applies (0% = not paid, positive = part of the fee paid, negative = deducted). Leave the fee blank if the management fee is a fixed monthly amount: add it below as a line instead. The headcount is only the expected figure; the bidder bills the number actually employed in each bill.</div></div>';
+    + '<div class="hint" style="font-size:11px; color:var(--faint); margin-top:6px;">Assured KM for a month = buses × assured KM per bus for the month × fleet availability %, where the figure for the month is the yearly KM ÷ 12 or the yearly KM × days in the billing month ÷ 365, as chosen above. The full fee is paid on the KM actually run (up to the assured KM); KM above it earn the additional fee; for KM short of it the short-KM rate applies (0% = not paid, positive = part of the fee paid, negative = deducted). Leave the fee blank if the management fee is a fixed monthly amount: add it below as a line instead. The headcount is only the expected figure; the bidder bills the number actually employed in each bill.</div></div>';
 }
 function vbMgmtNote(){
   const box = document.getElementById('vbm-note'); if(!box) return;
@@ -5072,7 +5083,7 @@ function vbCollectFleet(){
   let rule = null;
   if(fee > 0){
     if(!models.length) throw new Error('Add the bus models (buses and assured KM per bus) for the management fee per KM.');
-    rule = { rate_per_km:Math.round(fee * 100) / 100, gst_rate:vbVal(val('vbm-gst')), excess_pct:pctOf('vbm-excess'), short_pct:(val('vbm-short').trim() === '' ? 0 : vbVal(val('vbm-short'))), availability_pct:avail, drivers_per_bus:dpb, models };
+    rule = { rate_per_km:Math.round(fee * 100) / 100, gst_rate:vbVal(val('vbm-gst')), excess_pct:pctOf('vbm-excess'), short_pct:(val('vbm-short').trim() === '' ? 0 : vbVal(val('vbm-short'))), availability_pct:avail, assured_basis:val('vbm-basis') === 'days365' ? 'days365' : 'month12', drivers_per_bus:dpb, models };
   }
   return { rule, models, dpb, avail, drate:Math.round(vbVal(val('vbm-drate')) * 100) / 100, dgst:vbVal(val('vbm-dgst')) };
 }
@@ -5165,7 +5176,8 @@ async function vbOpenSetup(tenderId, contractId){
         + '<div class="field"><label>GST %</label><input type="text" inputmode="decimal" autocomplete="off" class="vb-n" id="vbc-gst" value="' + vbNumStr(kmRule.gst_rate) + '"></div></div>'
         + '<div class="row2"><div class="field"><label>Rate for KM beyond assured <span style="text-transform:none; letter-spacing:0;">(% of rate per KM, as stated by the bidder)</span></label><input type="text" inputmode="decimal" autocomplete="off" class="vb-n" id="vbc-excess" value="' + vbNumStr(kmRule.excess_pct) + '"></div>'
         + '<div class="field"><label>Fleet availability %</label><input type="text" inputmode="decimal" autocomplete="off" class="vb-n" id="vbc-avail" value="' + vbNumStr(kmRule.availability_pct) + '"></div></div>'
-        + '<div class="table-wrap"><table><thead><tr><th>Bus model</th><th>Buses</th><th>Assured KM / bus / year</th><th>Assured KM / bus / month</th><th>Assured fleet KM / month (× availability)</th></tr></thead><tbody>'
+        + '<div class="row2">' + vbBasisSelectHtml('vbc-basis', kmRule) + '<div></div></div>'
+        + '<div class="table-wrap"><table><thead><tr><th>Bus model</th><th>Buses</th><th>Assured KM / bus / year</th><th>Assured KM / bus / month' + (vbBasisOf(kmRule) === 'days365' ? ' (average)' : '') + '</th><th>Assured fleet KM / month (× availability)</th></tr></thead><tbody>'
         + kmRule.models.map((m, i)=> '<tr><td>' + pmEsc(m.model) + '</td><td><input type="text" inputmode="numeric" autocomplete="off" class="vb-n" id="vbc-m-buses-' + i + '" value="' + vbNumStr(m.buses) + '" style="width:90px;" oninput="vbKmModelsRecalc()"></td><td>' + vbNum(m.assured_per_bus_year) + '</td><td>' + vbNum((m.assured_per_bus_year || m.assured_per_bus_month * 12) / 12) + '</td><td id="vbc-m-fleet-' + i + '">' + vbNum(m.buses * ((m.assured_per_bus_year != null ? m.assured_per_bus_year / 12 : m.assured_per_bus_month) || 0) * kmRule.availability_pct / 100) + '</td></tr>').join('')
         + '</tbody></table></div><div class="hint" style="font-size:11px; color:var(--faint); margin-top:6px;">The number of buses can be changed here if the fleet changed after the bid (e.g. buses added). It changes this billing contract only: the tender and its award stay as they were.</div></div>'
       : '<div class="panel" style="margin:10px 0;"><div class="panel-title">Monthly bill lines (from the awarded bid)</div><div class="table-wrap"><table><thead><tr><th>Line</th><th>Unit</th><th style="text-align:right;">Qty</th><th style="text-align:right;">Rate</th><th style="text-align:right;">GST %</th></tr></thead><tbody>'
@@ -5207,7 +5219,7 @@ async function vbSaveSetup(){
   const val = id=> { const el = document.getElementById(id); return el ? el.value : ''; };
   let kmRule = null;
   if(x.kmRule && (x.mode === 'per_km' || x.mode === 'management')){
-    kmRule = Object.assign({}, x.kmRule, { rate_per_km:Math.round(vbVal(val('vbc-rate')) * 100) / 100, gst_rate:vbVal(val('vbc-gst')), excess_pct:vbVal(val('vbc-excess')), availability_pct:vbVal(val('vbc-avail')) });
+    kmRule = Object.assign({}, x.kmRule, { rate_per_km:Math.round(vbVal(val('vbc-rate')) * 100) / 100, gst_rate:vbVal(val('vbc-gst')), excess_pct:vbVal(val('vbc-excess')), availability_pct:vbVal(val('vbc-avail')) }, document.getElementById('vbc-basis') ? { assured_basis:val('vbc-basis') === 'days365' ? 'days365' : 'month12' } : {});
     if(x.mode === 'management') kmRule.short_pct = val('vbc-short').trim() === '' ? 0 : vbVal(val('vbc-short'));
     if(x.mode === 'per_km' && Array.isArray(kmRule.models)){      // buses can be corrected here (fleet changed after the bid); billing contract only
       kmRule.models = kmRule.models.map((m, i)=> document.getElementById('vbc-m-buses-' + i) ? Object.assign({}, m, { buses:Math.round(vbVal(val('vbc-m-buses-' + i))) }) : m);
@@ -5344,10 +5356,11 @@ async function vbOpenLegacy(c){
     + '<div class="field"><label>GST %</label><input type="text" inputmode="decimal" autocomplete="off" class="vb-n" id="vbc-gst" value="' + vbNumStr(rule.gst_rate) + '"></div></div>'
     + '<div class="row2"><div class="field"><label>' + lab('Rate for KM beyond assured', '% of the rate per KM') + '</label><input type="text" inputmode="decimal" autocomplete="off" class="vb-n" id="vbc-excess" value="' + vbNumStr(rule.excess_pct) + '"></div>'
     + '<div class="field"><label>Fleet availability %</label><input type="text" inputmode="decimal" autocomplete="off" class="vb-n" id="vbc-avail" value="' + vbNumStr(rule.availability_pct) + '"></div></div>'
+    + '<div class="row2">' + vbBasisSelectHtml('vbl-basis', rule) + '<div></div></div>'
     + '<div class="table-wrap"><table class="vb-table"><thead><tr><th>Bus model</th><th style="text-align:right;">Buses</th><th style="text-align:right;">Assured KM / bus / year</th><th></th></tr></thead><tbody id="vbl-models">'
     + (rule.models || []).map(vbModelRowHtml).join('') + '</tbody></table></div>'
     + '<button type="button" class="btn small" data-vbl-addmodel="vbl-models" style="margin-top:6px;">+ Add a bus model</button>'
-    + '<div class="hint" style="font-size:11px; color:var(--faint); margin-top:6px;">Assured KM for a month = buses × assured KM per bus per year ÷ 12 × fleet availability %. KM above that are billed at the "beyond assured" percentage of the rate.</div></div>'
+    + '<div class="hint" style="font-size:11px; color:var(--faint); margin-top:6px;">Assured KM for a month = buses × assured KM per bus for the month × fleet availability %, where the figure for the month is the yearly KM ÷ 12 or the yearly KM × days in the billing month ÷ 365, as chosen above. KM above that are billed at the "beyond assured" percentage of the rate.</div></div>'
     + vbFleetPanelHtml(feeRule, drv, mode === 'management')
     // management-fee lines
     + '<div class="panel" id="vbl-mg-panel" style="margin:10px 0;' + (mode === 'management' ? '' : ' display:none;') + '"><div class="panel-title">Other monthly lines (as agreed)</div>'
@@ -5373,7 +5386,7 @@ async function vbSaveLegacy(){
       const models = [...document.querySelectorAll('#vbl-models .vbl-mrow')].map(r=> ({ model:r.querySelector('.vbl-m-model').value.trim(), buses:vbVal(r.querySelector('.vbl-m-buses').value), assured_per_bus_year:vbVal(r.querySelector('.vbl-m-km').value) }))
         .filter(m=> m.model || m.buses || m.assured_per_bus_year);
       if(models.some(m=> !m.model)) throw new Error('Give every bus model a name.');
-      kmRule = { rate_per_km:Math.round(vbVal(val('vbc-rate')) * 100) / 100, gst_rate:vbVal(val('vbc-gst')), excess_pct:vbVal(val('vbc-excess')), availability_pct:vbVal(val('vbc-avail')), models };
+      kmRule = { rate_per_km:Math.round(vbVal(val('vbc-rate')) * 100) / 100, gst_rate:vbVal(val('vbc-gst')), excess_pct:vbVal(val('vbc-excess')), availability_pct:vbVal(val('vbc-avail')), assured_basis:val('vbl-basis') === 'days365' ? 'days365' : 'month12', models };
     } else {
       var fleet = vbCollectFleet();
       kmRule = fleet.rule;
@@ -5538,7 +5551,7 @@ function vbLinesTableHtml(editable, canCertify){
     const entered = {}; (b.km_input || []).forEach(k=> { entered[k.model] = k.km; });
     const models = rule.models || [];
     const inputRows = models.map(m=> {
-      const perBus = m.assured_per_bus_year != null ? Number(m.assured_per_bus_year) / 12 : Number(m.assured_per_bus_month || 0);
+      const perBus = vbAssuredPerBus(m, rule, b.period_month);
       const assured = Math.round(Number(m.buses || 0) * perBus * avail) / 100;
       const km = entered[m.model] != null ? entered[m.model] : 0;
       return '<tr class="vb-kmrow" data-model="' + pmEsc(m.model) + '" data-assured="' + assured + '"><td><b>' + pmEsc(m.model) + '</b></td><td style="text-align:right;">' + vbNum(m.buses) + '</td>'
@@ -5628,7 +5641,7 @@ function vbCertifyTableHtml(items, ro){
   const c = vbCur.contract, std = {}, rule = c.km_rule || null;
   (Array.isArray(c.template) ? c.template : []).forEach(t=> { std[t.key] = t; });
   // standard of the KM-based lines, taken from the contract's rule: assured KM and the rate per KM (and the excess / short rates)
-  const assured = m=> { const av = Number(rule.availability_pct != null ? rule.availability_pct : 100), perBus = m.assured_per_bus_year != null ? Number(m.assured_per_bus_year) / 12 : Number(m.assured_per_bus_month || 0); return Math.round(Number(m.buses || 0) * perBus * av) / 100; };
+  const assured = m=> { const av = Number(rule.availability_pct != null ? rule.availability_pct : 100), perBus = vbAssuredPerBus(m, rule, vbCur.bill.period_month); return Math.round(Number(m.buses || 0) * perBus * av) / 100; };
   if(rule && Number(rule.rate_per_km) > 0){
     const rate = Math.round(Number(rule.rate_per_km) * 100) / 100, g = Number(rule.gst_rate) || 0, ex = Number(rule.excess_pct != null ? rule.excess_pct : 100), sh = Number(rule.short_pct != null ? rule.short_pct : 0);
     (rule.models || []).forEach(m=> {
@@ -5896,7 +5909,7 @@ function vbMgmtKmHtml(editable, canCertify, items, deds){
   const pct = Number(rule.excess_pct != null ? rule.excess_pct : 100), spct = Number(rule.short_pct != null ? rule.short_pct : 100);
   const over = vbPctOf(rate, pct), shortR = vbPctOf(rate, spct);
   const inputRows = models.map(m=> {
-    const perBus = m.assured_per_bus_year != null ? Number(m.assured_per_bus_year) / 12 : Number(m.assured_per_bus_month || 0);
+    const perBus = vbAssuredPerBus(m, rule, b.period_month);
     const assured = Math.round(Number(m.buses || 0) * perBus * avail) / 100;
     const km = entered[m.model] != null ? entered[m.model] : 0;
     return '<tr class="vb-kmrow" data-model="' + pmEsc(m.model) + '" data-assured="' + assured + '"><td><b>' + pmEsc(m.model) + '</b></td><td style="text-align:right;">' + vbNum(m.buses) + '</td>'
