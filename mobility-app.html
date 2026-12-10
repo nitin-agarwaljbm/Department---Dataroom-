@@ -6493,6 +6493,12 @@ async function ciLoad(){
     const v = await db.from('ci_viewers').select('user_id,scope,value');
     ciViewersReady = !v.error; ciViewers = v.error ? [] : (v.data || []);          // not ready until supabase-customer-invoices-viewers.sql is run
   }catch(e){ ciViewersReady = false; ciViewers = []; }
+  if(viewAsId){          // preview: the database still answers as the admin, so keep only what this person would get
+    ciViewers = ciViewers.filter(v=> v.user_id === viewAsId);
+    ciContracts = ciSeenBy(viewAsId, ciViewers);
+    const mine = new Set(ciContracts.map(x=> x.id));
+    ciInvoices = ciInvoices.filter(x=> mine.has(x.contract_id));
+  }
   try{
     const [rc, dd, fl] = await Promise.all([
       vbMisFetchAll(()=> db.from('ci_receipts').select('id,invoice_id,amount,voided').order('id')),
@@ -16505,6 +16511,7 @@ async function vaSet(id, mode){
   viewAsMode = viewAsId ? (mode || 'other') : 'other';
   myProfile = viewAsId ? vaProfileFor(viewAsId, viewAsMode === 'self') : realProfile;
   document.querySelectorAll('.modal-overlay').forEach(el=> el.style.display = 'none');
+  ciContracts = []; ciInvoices = []; ciViewers = []; ciTab = 'invoices';          // never show the previous person's customer invoices
   vaApplyNav();
   vaRenderChrome();
   try{
@@ -16520,6 +16527,7 @@ async function vaSet(id, mode){
       pmUpdateNavBadge();
     }
     await loadNotifications();
+    await ciLoad(); vaApplyNav();          // the Customer Invoices tab depends on what this person can see
   }catch(err){
     console.error(err);
     showBanner('globalBanner', 'Could not reload data: ' + err.message, 'error');
