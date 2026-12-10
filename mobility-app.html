@@ -1449,6 +1449,7 @@ th.ts-h:hover{ color:var(--accent); }
         <div class="pm-seg">
           <button class="btn small active" data-ci-tab="invoices">Invoices</button>
           <button class="btn small" data-ci-tab="setup" style="display:none;">Customer set-up</button>
+        <button class="btn small" data-ci-tab="access" style="display:none;">Who can see</button>
         </div>
         <div class="pm-toolbar-right"><button class="btn small primary" id="ciStartBtn" style="display:none;">▶ Start the month</button> <button class="btn small" id="ciRefreshBtn">↻ Refresh</button></div>
       </div>
@@ -1777,9 +1778,10 @@ th.ts-h:hover{ color:var(--accent); }
     <div id="ciNewBanner" class="banner"></div>
     <div class="field"><label>Month to invoice</label><input type="month" id="ciNewMonth"></div>
     <div class="field"><label>Depot</label><select id="ciNewContract"></select></div>
+    <div class="field" id="ciNewFortnightField" style="display:none;"><label>Fortnight <span style="text-transform:none; letter-spacing:0;">(used only for fortnightly depots)</span></label><select id="ciNewFortnight"><option value="1">1st fortnight (1st–15th)</option><option value="2">2nd fortnight (16th–month end)</option></select></div>
     <button class="btn primary" id="ciNewOneBtn" style="width:100%; justify-content:center; padding:11px;">Start this depot</button>
-    <button class="btn" id="ciNewAllBtn" style="width:100%; justify-content:center; padding:11px; margin-top:8px; display:none;">Start every depot that has no invoice for the month yet</button>
-    <div class="pm-sub" style="margin-top:8px;">Starting a depot opens Level 1 (KM reconciliation) for that month. If the depot already has an invoice for the month, a supplementary one is added.</div>
+    <button class="btn" id="ciNewAllBtn" style="width:100%; justify-content:center; padding:11px; margin-top:8px; display:none;">Start every depot that has no invoice for the period yet</button>
+    <div class="pm-sub" style="margin-top:8px;">Starting a depot opens Level 1 (KM reconciliation) for that month, or for the chosen fortnight. If the depot already has an invoice for that period, a supplementary one is added.</div>
   </div>
 </div>
 
@@ -4712,27 +4714,48 @@ function vbRenderStaff(){
   const listAll = live.concat(drafts);
   const inProc = b=> b.status === 'approved' && ['grn', 'booking', 'sap_payment'].indexOf(vbProcStage(b)) >= 0;      // approved, with GRN / accounts / SAP payment
   const atPay = b=> b.status === 'approved' && vbProcStage(b) === 'payment' && b.pay_status !== 'paid';             // at the payment step
+  // the filter bar (contract, bill type, expense type, status, month, search) applies to the cards as well as to the list below;
+  // the card that is clicked narrows only the list, so the other cards keep their numbers
+  const months = [...new Set(listAll.map(b=> String(b.period_month).slice(0, 7)))].sort().reverse();
+  const mon = vbFilter.month == null ? (vbFilter.board ? (months[0] || '') : '') : vbFilter.month;          // the board opens on the latest month; the list on all months
+  const expOk = c=> !vbFilter.exp || (vbFilter.exp === '__none' ? !String(c && c.expense_head || '').trim() : String(c && c.expense_head || '').trim() === vbFilter.exp);
+  const barOk = b=> {
+    const c = vbContract(b.contract_id);
+    if(!expOk(c)) return false;
+    if(mon && String(b.period_month).slice(0, 7) !== mon) return false;
+    if(vbFilter.kind === 'monthly' && vbIsFee(b)) return false;
+    if(vbFilter.kind === 'fee' && !vbIsFee(b)) return false;
+    if(vbFilter.kind === 'feepend' && !vbFeePending(b)) return false;
+    if(vbFilter.vendor && String(b.contract_id) !== vbFilter.vendor) return false;
+    if(vbFilter.status && b.status !== vbFilter.status) return false;
+    if(vbFilter.q){
+      const hay = ((c && c.vendor_name) + ' ' + (c && c.depot_name) + ' ' + b.bill_no + ' ' + (b.invoice_number || '')).toLowerCase();
+      if(hay.indexOf(vbFilter.q.toLowerCase()) < 0) return false;
+    }
+    return true;
+  };
+  const shown = live.filter(barOk), shownDrafts = drafts.filter(barOk);
   const cnt = {
-    me: live.filter(vbNeedsMe).length,
-    submitted: live.filter(b=> b.status === 'submitted').length,
-    review: live.filter(b=> b.status === 'under_review').length,
-    query: live.filter(b=> b.status === 'query').length,
-    verified1: live.filter(b=> b.status === 'verified1').length,
-    verified2: live.filter(b=> b.status === 'verified2').length,
-    verified: live.filter(b=> b.status === 'verified').length,
-    approved1: live.filter(b=> b.status === 'approved1').length,
-    proc: live.filter(inProc).length,
-    unpaid: live.filter(atPay).length,
-    overdue: live.filter(b=> b.status === 'approved' && b.pay_status !== 'paid' && b.due_date && b.due_date < today).length,
-    paid: live.filter(b=> b.status === 'approved' && b.pay_status === 'paid').length,
-    feepend: live.filter(vbFeePending).length,
-    draft: drafts.length
+    me: shown.filter(vbNeedsMe).length,
+    submitted: shown.filter(b=> b.status === 'submitted').length,
+    review: shown.filter(b=> b.status === 'under_review').length,
+    query: shown.filter(b=> b.status === 'query').length,
+    verified1: shown.filter(b=> b.status === 'verified1').length,
+    verified2: shown.filter(b=> b.status === 'verified2').length,
+    verified: shown.filter(b=> b.status === 'verified').length,
+    approved1: shown.filter(b=> b.status === 'approved1').length,
+    proc: shown.filter(inProc).length,
+    unpaid: shown.filter(atPay).length,
+    overdue: shown.filter(b=> b.status === 'approved' && b.pay_status !== 'paid' && b.due_date && b.due_date < today).length,
+    paid: shown.filter(b=> b.status === 'approved' && b.pay_status === 'paid').length,
+    feepend: shown.filter(vbFeePending).length,
+    draft: shownDrafts.length
   };
   const owed = list=> list.reduce((n, b)=> n + Number(b.net_payable) - Number(b.paid_amount), 0);
-  const payable = owed(live.filter(atPay)), inProcAmt = owed(live.filter(inProc));
-  const procBy = st=> live.filter(b=> b.status === 'approved' && vbProcStage(b) === st).length;
-  const cards = [['me', 'Needs my action', cnt.me, 'accent'], ['submitted', 'Awaiting review', cnt.submitted, 'duesoon'], ['review', 'Under review', cnt.review, 'pending'], ...(cnt.verified1 || vbFilter.kpi === 'verified1' ? [['verified1', 'Awaiting Verifier 2', cnt.verified1, 'pending']] : []), ...(cnt.verified2 || vbFilter.kpi === 'verified2' ? [['verified2', 'Awaiting Verifier 3', cnt.verified2, 'pending']] : []), ['query', 'Query with vendor', cnt.query, 'overdue'],
-    ['verified', 'Awaiting Approver 1', cnt.verified, 'pending'], ['approved1', 'Awaiting Approver 2', cnt.approved1, 'pending'], ['proc', 'GRN / SAP stages', cnt.proc, 'duesoon'], ['unpaid', 'Payment pending', cnt.unpaid, 'duesoon'], ['overdue', 'Payment overdue', cnt.overdue, 'overdue'], ['paid', 'Paid', cnt.paid, 'ontrack'], ...(cnt.feepend || vbFilter.kpi === 'feepend' ? [['feepend', 'Fee bill pending', cnt.feepend, 'duesoon']] : []), ...(isAdm ? [['draft', 'Draft at bidder', cnt.draft, 'closed']] : [])];
+  const payable = owed(shown.filter(atPay)), inProcAmt = owed(shown.filter(inProc));
+  const procBy = st=> shown.filter(b=> b.status === 'approved' && vbProcStage(b) === st).length;
+  const cards = [['me', 'Needs my action', cnt.me, 'accent'], ['submitted', 'Awaiting review', cnt.submitted, 'duesoon'], ['review', 'Under review', cnt.review, 'pending'], ...(live.some(b=> b.status === 'verified1') || vbFilter.kpi === 'verified1' ? [['verified1', 'Awaiting Verifier 2', cnt.verified1, 'pending']] : []), ...(live.some(b=> b.status === 'verified2') || vbFilter.kpi === 'verified2' ? [['verified2', 'Awaiting Verifier 3', cnt.verified2, 'pending']] : []), ['query', 'Query with vendor', cnt.query, 'overdue'],
+    ['verified', 'Awaiting Approver 1', cnt.verified, 'pending'], ['approved1', 'Awaiting Approver 2', cnt.approved1, 'pending'], ['proc', 'GRN / SAP stages', cnt.proc, 'duesoon'], ['unpaid', 'Payment pending', cnt.unpaid, 'duesoon'], ['overdue', 'Payment overdue', cnt.overdue, 'overdue'], ['paid', 'Paid', cnt.paid, 'ontrack'], ...(live.some(vbFeePending) || vbFilter.kpi === 'feepend' ? [['feepend', 'Fee bill pending', cnt.feepend, 'duesoon']] : []), ...(isAdm ? [['draft', 'Draft at bidder', cnt.draft, 'closed']] : [])];
   const kpiHtml = '<div class="kpi-row" style="grid-template-columns:repeat(auto-fit,minmax(140px,1fr));">' + cards.map(c=>
     '<div class="kpi ' + (c[3] === 'accent' ? 'total' : c[3]) + (vbFilter.kpi === c[0] ? ' vb-kpi-on' : '') + '" data-vb-kpi="' + c[0] + '" style="cursor:pointer;"><div class="kpi-label">' + c[1] + '</div><div class="kpi-value">' + c[2] + '</div>'
     + (c[0] === 'feepend' ? '<div class="kpi-sub">months billed with 0 KM</div>' : '')
@@ -4740,13 +4763,8 @@ function vbRenderStaff(){
     + (c[0] === 'unpaid' ? '<div class="kpi-sub">' + vbRs(payable) + ' to pay</div>' : '')
     + (c[0] === 'proc' ? '<div class="kpi-sub">GRN ' + procBy('grn') + ' · Booking ' + procBy('booking') + ' · SAP pay ' + procBy('sap_payment') + (inProcAmt ? ' · ' + vbRs(inProcAmt) : '') + '</div>' : '') + '</div>').join('') + '</div>';
 
-  const months = [...new Set(listAll.map(b=> String(b.period_month).slice(0, 7)))].sort().reverse();
-  const mon = vbFilter.month == null ? (vbFilter.board ? (months[0] || '') : '') : vbFilter.month;          // the board opens on the latest month; the list on all months
-  const expOk = c=> !vbFilter.exp || (vbFilter.exp === '__none' ? !String(c && c.expense_head || '').trim() : String(c && c.expense_head || '').trim() === vbFilter.exp);
   let rows = listAll.filter(b=> {
-    const c = vbContract(b.contract_id);
-    if(!expOk(c)) return false;
-    if(mon && String(b.period_month).slice(0, 7) !== mon) return false;
+    if(!barOk(b)) return false;
     if(vbFilter.kpi === 'draft' && b.status !== 'draft') return false;
     if(vbFilter.kpi === 'me' && !vbNeedsMe(b)) return false;
     if(vbFilter.kpi === 'submitted' && b.status !== 'submitted') return false;
@@ -4761,15 +4779,6 @@ function vbRenderStaff(){
     if(vbFilter.kpi === 'overdue' && !(b.status === 'approved' && b.pay_status !== 'paid' && b.due_date && b.due_date < today)) return false;
     if(vbFilter.kpi === 'paid' && !(b.status === 'approved' && b.pay_status === 'paid')) return false;
     if(vbFilter.kpi === 'feepend' && !vbFeePending(b)) return false;
-    if(vbFilter.kind === 'monthly' && vbIsFee(b)) return false;
-    if(vbFilter.kind === 'fee' && !vbIsFee(b)) return false;
-    if(vbFilter.kind === 'feepend' && !vbFeePending(b)) return false;
-    if(vbFilter.vendor && String(b.contract_id) !== vbFilter.vendor) return false;
-    if(vbFilter.status && b.status !== vbFilter.status) return false;
-    if(vbFilter.q){
-      const hay = ((c && c.vendor_name) + ' ' + (c && c.depot_name) + ' ' + b.bill_no + ' ' + (b.invoice_number || '')).toLowerCase();
-      if(hay.indexOf(vbFilter.q.toLowerCase()) < 0) return false;
-    }
     return true;
   });
   rows.sort((a, b)=> (vbNeedsMe(b) - vbNeedsMe(a)) || String(b.submitted_at || b.created_at).localeCompare(String(a.submitted_at || a.created_at)));
@@ -6434,6 +6443,7 @@ function attachBillsEvents(){
 // Who does each level is chosen per depot (customer contract set-up, admin). All writes go through database functions (ci_*); supabase-customer-invoices.sql.
 let ciAvailable = true, ciContracts = [], ciInvoices = [], ciRec = {}, ciDed = {}, ciAdvice = new Set(), ciTab = 'invoices', ciCur = null, ciSetup = null, ciExtract = null;
 let ciFilter = { kpi:'', contract:'', status:'', month:'', q:'' };
+let ciViewers = [], ciViewersReady = true;          // view-only access given by an admin (the database enforces it)
 const CI_LEVELS = [
   { n:1, key:'l1', status:'km_reco',        field:'l1_id', label:'KM reconciliation', short:'Level 1', hint:'reconciles the month\'s KMs with the Authority and gives the final KMs to bill' },
   { n:2, key:'l2', status:'invoicing',      field:'l2_id', label:'Invoice in SAP',    short:'Level 2', hint:'makes the invoice in SAP and uploads it; the figures are read from it' },
@@ -6457,7 +6467,7 @@ function ciRolesOf(c){
   return r;
 }
 const ciCan = (c, roles)=> { const r = ciRolesOf(c); return roles.some(x=> r.indexOf(x) >= 0); };
-const ciHasRole = ()=> ciContracts.some(c=> ciRolesOf(c).length);
+const ciHasRole = ()=> ciContracts.some(c=> ciRolesOf(c).length) || ciViewers.some(v=> myProfile && v.user_id === myProfile.id);
 function ciNeedsMe(i){                                     // is the next move on this invoice mine (or an admin's, when nobody is chosen)?
   const l = ciLevelOf(i), c = ciContract(i.contract_id); if(!l || !c) return false;
   const r = ciRolesOf(c);
@@ -6479,6 +6489,10 @@ async function ciLoad(){
   const i = await db.from('ci_invoices').select('*').order('period_month', { ascending:false }).order('id', { ascending:false });
   if(i.error) throw i.error;
   ciContracts = c.data || []; ciInvoices = i.data || []; ciAvailable = true;
+  try{
+    const v = await db.from('ci_viewers').select('user_id,scope,value');
+    ciViewersReady = !v.error; ciViewers = v.error ? [] : (v.data || []);          // not ready until supabase-customer-invoices-viewers.sql is run
+  }catch(e){ ciViewersReady = false; ciViewers = []; }
   try{
     const [rc, dd, fl] = await Promise.all([
       vbMisFetchAll(()=> db.from('ci_receipts').select('id,invoice_id,amount,voided').order('id')),
@@ -6504,10 +6518,12 @@ function ciRender(){
   const isAdm = !!(myProfile && myProfile.is_admin);
   document.querySelectorAll('[data-ci-tab]').forEach(b=> b.classList.toggle('active', b.dataset.ciTab === ciTab));
   document.querySelector('[data-ci-tab="setup"]').style.display = isAdm ? '' : 'none';
+  document.querySelector('[data-ci-tab="access"]').style.display = isAdm ? '' : 'none';
   const canStart = isAdm || ciContracts.some(c=> ciRolesOf(c).indexOf('l1') >= 0);
   document.getElementById('ciStartBtn').style.display = canStart ? '' : 'none';
   if(!ciAvailable){ box.innerHTML = '<div class="empty-state">Customer invoices are not available yet.' + (isAdm ? ' Run <b>supabase-customer-invoices.sql</b> in the Supabase SQL Editor first.' : '') + '</div>'; return; }
   if(ciTab === 'setup' && isAdm){ ciRenderSetup(box); return; }
+  if(ciTab === 'access' && isAdm){ ciRenderAccess(box); return; }
 
   const live = ciInvoices.filter(i=> i.status !== 'cancelled');
   const cnt = k=> live.filter(i=> i.status === k).length;
@@ -6530,18 +6546,18 @@ function ciRender(){
     if(ciFilter.contract && String(i.contract_id) !== ciFilter.contract) return false;
     if(ciFilter.status && i.status !== ciFilter.status) return false;
     if(ciFilter.month && String(i.period_month).slice(0, 7) !== ciFilter.month) return false;
-    if(q && ((c.customer_name || '') + ' ' + (c.depot_name || '') + ' ' + i.ref_no + ' ' + (i.inv_number || '')).toLowerCase().indexOf(q) < 0) return false;
+    if(q && ((c.city || '') + ' ' + (c.state || '') + ' ' + (c.project_name || '') + ' ' + (c.company_name || '') + ' ' + (c.customer_name || '') + ' ' + (c.depot_name || '') + ' ' + i.ref_no + ' ' + (i.inv_number || '')).toLowerCase().indexOf(q) < 0) return false;
     return true;
-  }).sort((a, b)=> (ciNeedsMe(b) - ciNeedsMe(a)) || String(b.period_month).localeCompare(String(a.period_month)) || String(ciContract(a.contract_id).depot_name).localeCompare(String(ciContract(b.contract_id).depot_name)));
-  const contractOpts = '<option value="">All depots</option>' + ciContracts.map(c=> '<option value="' + c.id + '"' + (String(c.id) === ciFilter.contract ? ' selected' : '') + '>' + pmEsc(c.depot_name + ' — ' + c.customer_name) + '</option>').join('');
+  }).sort((a, b)=> (ciNeedsMe(b) - ciNeedsMe(a)) || String(b.period_month).localeCompare(String(a.period_month)) || (b.fortnight || 0) - (a.fortnight || 0) || String(ciContract(a.contract_id).depot_name).localeCompare(String(ciContract(b.contract_id).depot_name)));
+  const contractOpts = '<option value="">All depots</option>' + ciContracts.map(c=> '<option value="' + c.id + '"' + (String(c.id) === ciFilter.contract ? ' selected' : '') + '>' + pmEsc(ciName(c)) + '</option>').join('');
   const statusOpts = '<option value="">Any status</option>' + Object.keys(CI_STATUS).map(k=> '<option value="' + k + '"' + (k === ciFilter.status ? ' selected' : '') + '>' + CI_STATUS[k].label + '</option>').join('');
   const monthOpts = '<option value="">All months</option>' + months.map(m=> '<option value="' + m + '"' + (m === ciFilter.month ? ' selected' : '') + '>' + vbMonth(m + '-01') + '</option>').join('');
-  const tbl = rows.length ? '<div class="table-wrap"><table><thead><tr><th>Invoice cycle</th><th>Depot / customer</th><th>Month</th><th style="text-align:right;">KM reconciled</th><th>Invoice</th><th style="text-align:right;">Invoice total</th><th style="text-align:right;">Received</th><th>Status</th><th>With</th><th>Days here</th><th></th></tr></thead><tbody>'
+  const tbl = rows.length ? '<div class="table-wrap"><table><thead><tr><th>Invoice cycle</th><th>Depot / customer</th><th>Period</th><th style="text-align:right;">KM reconciled</th><th>Invoice</th><th style="text-align:right;">Invoice total</th><th style="text-align:right;">Received</th><th>Status</th><th>With</th><th>Days here</th><th></th></tr></thead><tbody>'
     + rows.map(i=> {
       const c = ciContract(i.contract_id) || {};
       const kmDiff = i.inv_km != null && i.km_reco != null && Math.abs(Number(i.inv_km) - Number(i.km_reco)) > 0.005;
       return '<tr data-ci-open="' + i.id + '" style="cursor:pointer;"><td style="font-family:\'IBM Plex Mono\',monospace; font-size:12px;">' + pmEsc(i.ref_no) + (i.supplementary ? ' <span class="pm-chip">Supplementary</span>' : '') + '</td>'
-        + '<td><b>' + pmEsc(c.depot_name || '—') + '</b><div class="pm-sub">' + pmEsc(c.customer_name || '') + '</div></td><td>' + vbMonth(i.period_month) + '</td>'
+        + '<td><b>' + pmEsc(c.depot_name || '—') + '</b>' + (c.project_name ? '<div>' + pmEsc(c.project_name) + '</div>' : '') + '<div class="pm-sub">' + pmEsc(c.customer_name || '') + '</div>' + (c.company_name ? '<div class="pm-sub">' + pmEsc(c.company_name) + '</div>' : '') + '</td><td>' + ciPeriod(i) + '</td>'
         + '<td style="text-align:right;">' + (i.km_reco != null ? vbNum(i.km_reco) : '—') + (kmDiff ? '<div class="pm-sub" style="color:var(--overdue);">invoice ' + (Number(i.inv_km) > Number(i.km_reco) ? '+' : '') + vbNum(Number(i.inv_km) - Number(i.km_reco)) + ' KM</div>' : '') + '</td>'
         + '<td>' + pmEsc(i.inv_number || '—') + '<div class="pm-sub">' + (i.inv_date ? fmtDate(i.inv_date) : '') + '</div></td>'
         + '<td style="text-align:right;">' + (i.inv_total != null ? vbRs(i.inv_total) : '—') + '</td><td style="text-align:right;">' + (ciRecOf(i) ? vbRs(ciRecOf(i)) : '—') + '</td>'
@@ -6559,14 +6575,168 @@ function ciRender(){
 }
 
 // ---------- set-up (admin): one customer contract per depot, with the five people ----------
+// ---------- who can see (admin) ----------
+const CI_SCOPES = [['company', 'Companies', 'company_name', 'Company'], ['state', 'States', 'state', 'State'], ['project', 'Projects', 'project_name', 'Project']];
+const ciActsOn = userId=> ciContracts.filter(c=> CI_LEVELS.some(l=> c[l.field] === userId));
+function ciGrantCovers(g, c){
+  if(g.scope === 'all') return true;
+  if(g.scope === 'contract') return String(c.id) === g.value;
+  const s = CI_SCOPES.find(x=> x[0] === g.scope);
+  return !!s && c[s[2]] === g.value;
+}
+const ciSeenBy = (userId, grants)=> ciContracts.filter(c=> CI_LEVELS.some(l=> c[l.field] === userId) || grants.some(g=> ciGrantCovers(g, c)));
+const ciDepotLabel = c=> c.depot_name + (c.project_name ? ' (' + c.project_name + ')' : '');
+function ciGrantLabel(g){
+  if(g.scope === 'all') return 'All depots';
+  if(g.scope === 'contract'){ const c = ciContracts.find(x=> String(x.id) === g.value); return 'Depot: ' + (c ? ciDepotLabel(c) : 'removed'); }
+  return (CI_SCOPES.find(x=> x[0] === g.scope) || [])[3] + ': ' + g.value;
+}
+function ciRenderAccess(box){
+  if(!ciViewersReady){ box.innerHTML = '<div class="empty-state">Run <b>supabase-customer-invoices-viewers.sql</b> in the Supabase SQL Editor first, then click Refresh.</div>'; return; }
+  const staff = pmStaff(), admins = staff.filter(p=> p.is_admin);
+  const info = staff.filter(p=> !p.is_admin).map(p=> { const grants = ciViewers.filter(v=> v.user_id === p.id); return { p, grants, acts:ciActsOn(p.id), sees:ciSeenBy(p.id, grants) }; });
+  const listed = info.filter(x=> x.acts.length || x.grants.length).sort((a, b)=> String(a.p.display_name).localeCompare(String(b.p.display_name)));
+  const nothing = info.filter(x=> !x.acts.length && !x.grants.length && userCanSeeTab(x.p, 'customerInvView')).map(x=> x.p.display_name).sort();
+  const rows = listed.map(x=> '<tr><td><b>' + pmEsc(x.p.display_name) + '</b></td>'
+    + '<td>' + (x.acts.length ? '<span title="' + pmEsc(x.acts.map(ciDepotLabel).join(', ')) + '">' + x.acts.length + ' depot' + (x.acts.length === 1 ? '' : 's') + '</span>' : '<span class="pm-sub">—</span>') + '</td>'
+    + '<td>' + (x.grants.length ? x.grants.map(g=> '<span class="pm-chip" style="margin:2px 4px 2px 0;">' + pmEsc(ciGrantLabel(g)) + '</span>').join('') : '<span class="pm-sub">—</span>') + '</td>'
+    + '<td title="' + pmEsc(x.sees.map(ciDepotLabel).join(', ')) + '"><b>' + x.sees.length + '</b> of ' + ciContracts.length + '</td>'
+    + '<td><button type="button" class="btn small" data-ci-access="' + x.p.id + '">Edit access</button></td></tr>').join('');
+  box.innerHTML = '<div style="margin-bottom:10px;"><button type="button" class="btn small primary" data-ci-access="">+ Give someone access</button></div>'
+    + '<div class="panel" style="margin-bottom:14px; padding:12px 14px; font-size:13px; color:var(--muted);">A person sees a depot and its invoices only if they are <b>named at one of its five levels</b> (set in Customer set-up) or you <b>give them access</b> here, which is view only. Ticking the tab in User Management shows no depots by itself.<br>'
+    + 'Admins see everything: ' + pmEsc(admins.map(p=> p.display_name).join(', ') || '—') + '.</div>'
+    + '<div class="panel"><div class="panel-title">Who can see what <span class="count">' + listed.length + '</span></div>'
+    + (rows ? '<div class="table-wrap"><table><thead><tr><th>Person</th><th>Acts on (named at a level)</th><th>Extra access (view only)</th><th>Can see</th><th></th></tr></thead><tbody>' + rows + '</tbody></table></div>'
+      : '<div class="empty-state">No one apart from the admins can see any depot yet.</div>')
+    + (nothing.length ? '<div class="pm-sub" style="margin-top:8px;">Have the tab but see no depots: ' + pmEsc(nothing.join(', ')) + '</div>' : '') + '</div>';
+}
+function ciOpenAccess(userId){
+  const staff = pmStaff().filter(p=> !p.is_admin).sort((a, b)=> String(a.display_name).localeCompare(String(b.display_name)));
+  ciSetup = { viewer:true };
+  document.getElementById('ciContractTitle').textContent = 'Who can see — give view access';
+  document.getElementById('ciContractBanner').style.display = 'none';
+  document.getElementById('ciContractBody').innerHTML = '<div class="field"><label>Person</label><select id="cia-user"><option value="">— select —</option>'
+    + staff.map(p=> '<option value="' + p.id + '"' + (p.id === userId ? ' selected' : '') + '>' + pmEsc(p.display_name) + '</option>').join('') + '</select></div><div id="cia-body"></div>';
+  document.getElementById('cia-user').onchange = ciFillAccess;
+  document.getElementById('ciContractSaveBtn').textContent = 'Save access';
+  ciFillAccess();
+  document.getElementById('ciContractOverlay').style.display = 'flex';
+}
+function ciFillAccess(){
+  const userId = document.getElementById('cia-user').value, body = document.getElementById('cia-body');
+  if(!userId){ body.innerHTML = '<div class="pm-sub">Choose the person first.</div>'; return; }
+  const grants = ciViewers.filter(v=> v.user_id === userId);
+  const tick = (scope, value, label)=> '<label style="display:flex; gap:8px; align-items:center; text-transform:none; letter-spacing:0; font-size:13px; margin:0 0 4px; cursor:pointer;"><input type="checkbox" data-ci-grant="' + scope + '" value="' + pmEsc(value) + '" style="width:auto; margin:0;"'
+    + (grants.some(g=> g.scope === scope && g.value === value) ? ' checked' : '') + '><span>' + pmEsc(label) + '</span></label>';
+  const group = (title, items)=> '<div class="field"><label>' + title + '</label><div style="max-height:170px; overflow:auto; border:1px solid var(--border); border-radius:8px; padding:8px 10px;">' + (items || '<span class="pm-sub">none yet</span>') + '</div></div>';
+  const byKey = key=> [...new Set(ciContracts.map(c=> c[key]).filter(Boolean))].sort();
+  body.innerHTML = '<div style="margin-bottom:10px;">' + tick('all', '', 'All depots, including ones added later') + '</div>'
+    + '<div class="row2">' + CI_SCOPES.slice(0, 2).map(s=> group(s[1], byKey(s[2]).map(v=> tick(s[0], v, v + ' · ' + ciContracts.filter(c=> c[s[2]] === v).length)).join(''))).join('') + '</div>'
+    + '<div class="row2">' + group('Projects', byKey('project_name').map(v=> tick('project', v, v + ' · ' + ciContracts.filter(c=> c.project_name === v).length)).join(''))
+    + group('Single depots', ciContracts.slice().sort((a, b)=> ciDepotLabel(a).localeCompare(ciDepotLabel(b))).map(c=> tick('contract', String(c.id), ciDepotLabel(c))).join('')) + '</div>'
+    + '<div id="cia-preview" class="pm-meta" style="margin:6px 0;"></div>';
+  body.onchange = ciAccessPreview;
+  ciAccessPreview();
+}
+const ciAccessPicked = ()=> [...document.querySelectorAll('#cia-body [data-ci-grant]:checked')].map(x=> ({ scope:x.dataset.ciGrant, value:x.value }));
+function ciAccessPreview(){
+  const userId = document.getElementById('cia-user').value, el = document.getElementById('cia-preview'); if(!el) return;
+  const acts = ciActsOn(userId).length, n = ciSeenBy(userId, ciAccessPicked()).length;
+  el.innerHTML = 'After saving, this person can see <b>' + n + ' of ' + ciContracts.length + '</b> depots' + (acts ? ' (including ' + acts + ' where they are named at a level)' : '') + '. To remove the extra access, untick everything and save.';
+}
+async function ciSaveAccess(){
+  const btn = document.getElementById('ciContractSaveBtn'); btn.disabled = true;
+  try{
+    const userId = document.getElementById('cia-user').value;
+    if(!userId) throw new Error('Choose the person.');
+    let picked = ciAccessPicked();
+    if(picked.some(g=> g.scope === 'all')) picked = [{ scope:'all', value:'' }];
+    const { error } = await db.rpc('ci_set_viewer', { p_user:userId, p_scopes:picked });
+    if(error) throw error;
+    document.getElementById('ciContractOverlay').style.display = 'none';
+    await ciLoad(); ciRender();
+    showBanner('globalBanner', picked.length ? 'Access saved.' : 'Extra access removed.', 'success');
+  }catch(err){ showBanner('ciContractBanner', err.message, 'error'); }
+  finally{ btn.disabled = false; }
+}
+
+// configuration check on the set-up page: what is missing (red) or left blank (amber) on each depot
+const CI_CFG = [
+  ['l1', 'No Level 1', 'bad'], ['l2', 'No Level 2', 'bad'], ['l3', 'No Level 3', 'bad'], ['l4', 'No Level 4', 'bad'], ['l5', 'No Level 5', 'bad'],
+  ['company', 'No company', 'bad'], ['dates', 'Ends before it starts', 'bad'],
+  ['rate', 'No rate per KM', 'warn'], ['customer', 'No customer name', 'warn'], ['gstin', 'No customer GSTIN', 'warn']
+];
+let ciCfgFilter = { cfg:'', q:'', company:'', state:'', freq:'', status:'' };
+function ciCfgGaps(c){
+  const g = CI_LEVELS.filter(l=> !c[l.field]).map(l=> l.key);
+  if(!c.company_name) g.push('company');
+  if(c.end_date && c.start_date && c.end_date < c.start_date) g.push('dates');
+  if(c.rate_per_km == null) g.push('rate');
+  if(!c.customer_name) g.push('customer');
+  if(!c.customer_gstin) g.push('gstin');
+  return g;
+}
 function ciRenderSetup(box){
-  const rows = ciContracts.map(c=> '<tr><td><b>' + pmEsc(c.depot_name) + '</b><div class="pm-sub">' + pmEsc(c.contract_ref || '') + '</div></td><td>' + pmEsc(c.customer_name) + '<div class="pm-sub">' + pmEsc(c.customer_gstin || '') + '</div></td>'
+  const f = ciCfgFilter, q = f.q.trim().toLowerCase();
+  const base = ciContracts.filter(c=> (!f.status || c.status === f.status) && (!f.company || c.company_name === f.company) && (!f.state || c.state === f.state)
+    && (!f.freq || (ciIsFortnightly(c) ? 'fortnightly' : 'monthly') === f.freq)
+    && (!q || [c.depot_name, c.city, c.state, c.project_name, c.company_name, c.customer_name, c.contract_ref, c.bus_type].concat(CI_LEVELS.map(l=> c[l.field] ? pmWho(c[l.field]) : '')).join(' ').toLowerCase().indexOf(q) >= 0));
+  const gaps = {}; base.forEach(c=> { gaps[c.id] = ciCfgGaps(c); });
+  const levelOf = k=> (CI_CFG.find(x=> x[0] === k) || [])[2];
+  const has = (c, level)=> gaps[c.id].some(k=> levelOf(k) === level);
+  const match = c=> !f.cfg ? true : f.cfg === 'missing' ? has(c, 'bad') : f.cfg === 'blank' ? has(c, 'warn') : f.cfg === 'ok' ? !has(c, 'bad') : gaps[c.id].indexOf(f.cfg) >= 0;
+  const shown = base.filter(match);
+  const chipBtn = (key, label, n, cls)=> '<span class="pm-chip ' + (cls || '') + (f.cfg === key ? ' active' : '') + '" data-ci-cfg="' + key + '" style="cursor:pointer;" title="Click to filter">' + label + ' · ' + n + '</span>';
+  const cnt = k=> base.filter(c=> gaps[c.id].indexOf(k) >= 0).length;
+  const chips = [chipBtn('', 'All', base.length, ''), chipBtn('missing', 'Something missing', base.filter(c=> has(c, 'bad')).length, 'bad'),
+    chipBtn('blank', 'Optional detail blank', base.filter(c=> has(c, 'warn')).length, 'warn'), chipBtn('ok', 'Nothing missing', base.filter(c=> !has(c, 'bad')).length, 'ok')]
+    .concat(CI_CFG.filter(x=> cnt(x[0]) > 0 || f.cfg === x[0]).map(x=> chipBtn(x[0], x[1], cnt(x[0]), x[2]))).join(' ');
+  const pick = (id, label, cur, list)=> '<div class="field" style="margin:0;"><label>' + label + '</label><select id="' + id + '"><option value="">All</option>'
+    + list.map(o=> '<option value="' + pmEsc(o[0]) + '"' + (o[0] === cur ? ' selected' : '') + '>' + pmEsc(o[1]) + '</option>').join('') + '</select></div>';
+  const distinct = key=> [...new Set(ciContracts.map(c=> c[key]).filter(Boolean))].sort().map(v=> [v, v]);
+  const toolbar = '<div class="panel" style="margin-bottom:14px; padding:12px 14px;"><div class="panel-title" style="margin-bottom:8px;">Configuration check <span style="text-transform:none; letter-spacing:0; font-weight:400;">(click a chip to show only those depots)</span></div>'
+    + '<div style="display:flex; gap:6px; flex-wrap:wrap; margin-bottom:10px;">' + chips + '</div>'
+    + '<div style="display:flex; gap:12px; flex-wrap:wrap; align-items:flex-end;"><div class="field" style="margin:0;"><label>Search</label><input type="text" id="cisQ" value="' + pmEsc(f.q) + '" placeholder="Depot, project, city, person…" style="min-width:240px;"></div>'
+    + pick('cisCompany', 'Company', f.company, distinct('company_name'))
+    + pick('cisState', 'State', f.state, distinct('state'))
+    + pick('cisFreq', 'Billing', f.freq, [['monthly', 'Monthly'], ['fortnightly', 'Fortnightly']])
+    + pick('cisStatus', 'Status', f.status, [['active', 'Active'], ['closed', 'Closed']])
+    + (f.cfg || f.q || f.company || f.state || f.freq || f.status ? '<button type="button" class="btn small" id="cisClear">Clear filters</button>' : '') + '</div></div>';
+  const rows = shown.map(c=> '<tr><td><b>' + pmEsc(c.depot_name) + '</b>' + (c.city || c.state ? '<div class="pm-sub">' + pmEsc([c.city, c.state].filter(Boolean).join(', ')) + '</div>' : '') + (c.project_name ? '<div>' + pmEsc(c.project_name) + '</div>' : '') + '<div class="pm-sub">' + pmEsc(c.contract_ref || '') + '</div>' + (c.company_name ? '<div class="pm-sub">' + pmEsc(c.company_name) + '</div>' : '') + '</td><td>' + pmEsc(c.customer_name || '—') + '<div class="pm-sub">' + pmEsc(c.customer_gstin || '') + '</div></td><td>' + pmEsc(c.bus_type || '—') + '</td><td>' + (ciIsFortnightly(c) ? 'Fortnightly' : 'Monthly') + '</td>'
     + '<td style="text-align:right;">' + (c.rate_per_km != null ? vbRs(c.rate_per_km) : '—') + '</td>'
     + CI_LEVELS.map(l=> '<td>' + (c[l.field] ? pmEsc(pmWho(c[l.field])) : '<span class="pm-chip bad">not chosen</span>') + '</td>').join('')
     + '<td>' + (c.status === 'active' ? '<span class="badge ontrack">Active</span>' : '<span class="badge closed">Closed</span>') + '</td><td><button type="button" class="btn small" data-ci-editc="' + c.id + '">Edit</button></td></tr>').join('');
   box.innerHTML = '<div style="margin-bottom:10px;"><button type="button" class="btn small primary" data-ci-addc>+ Add a depot / customer</button></div>'
-    + (ciContracts.length ? '<div class="table-wrap"><table><thead><tr><th>Depot</th><th>Customer (Authority)</th><th style="text-align:right;">Rate / KM</th>' + CI_LEVELS.map(l=> '<th>' + l.short + '<div class="pm-sub" style="text-transform:none; letter-spacing:0;">' + l.label + '</div></th>').join('') + '<th>Status</th><th></th></tr></thead><tbody>' + rows + '</tbody></table></div>'
-      : '<div class="empty-state">No depot has been set up for customer invoices yet.</div>');
+    + (ciContracts.length ? toolbar + '<div class="panel"><div class="panel-title">Customer set-ups <span class="count">' + (shown.length === ciContracts.length ? ciContracts.length : shown.length + ' of ' + ciContracts.length) + '</span></div>' : '')
+    + (rows ? '<div class="table-wrap"><table><thead><tr><th>Depot</th><th>Customer (Authority)</th><th>Bus type</th><th>Billing</th><th style="text-align:right;">Rate / KM</th>' + CI_LEVELS.map(l=> '<th>' + l.short + '<div class="pm-sub" style="text-transform:none; letter-spacing:0;">' + l.label + '</div></th>').join('') + '<th>Status</th><th></th></tr></thead><tbody>' + rows + '</tbody></table></div>'
+      : '<div class="empty-state">' + (ciContracts.length ? 'No depot matches these filters.' : 'No depot has been set up for customer invoices yet.') + '</div>')
+    + (ciContracts.length ? '</div>' : '');
+}
+const ciName = c=> [c.depot_name, c.customer_name].filter(Boolean).join(' — ');      // the customer name is optional
+const ciIsFortnightly = c=> !!c && c.billing_frequency === 'fortnightly';
+// the period an invoice covers: the month, or one half of it for fortnightly billing
+function ciPeriod(i){ return vbMonth(i.period_month) + (i.fortnight === 1 ? ' · 1–15' : i.fortnight === 2 ? ' · 16–' + vbDaysIn(i.period_month) : ''); }
+function ciCompanyOptions(cur){
+  const list = (rawCompanies || []).map(x=> ({ id:String(x.id), name:x.name }));
+  if(cur && !list.some(x=> x.name === cur)) list.unshift({ id:'saved', name:cur });          // a name saved earlier stays visible
+  return '<option value="">— select —</option>' + list.map(x=> '<option value="' + x.id + '"' + (x.name === cur ? ' selected' : '') + '>' + pmEsc(x.name) + '</option>').join('');
+}
+const CI_STATES = ['Andhra Pradesh','Arunachal Pradesh','Assam','Bihar','Chhattisgarh','Goa','Gujarat','Haryana','Himachal Pradesh','Jharkhand','Karnataka','Kerala','Madhya Pradesh','Maharashtra','Manipur','Meghalaya','Mizoram','Nagaland','Odisha','Punjab','Rajasthan','Sikkim','Tamil Nadu','Telangana','Tripura','Uttar Pradesh','Uttarakhand','West Bengal'];
+const CI_UTS = ['Andaman and Nicobar Islands','Chandigarh','Dadra and Nagar Haveli and Daman and Diu','Delhi','Jammu and Kashmir','Ladakh','Lakshadweep','Puducherry'];
+function ciStateOptions(cur){
+  const opt = n=> '<option value="' + pmEsc(n) + '"' + (n === cur ? ' selected' : '') + '>' + pmEsc(n) + '</option>';
+  return '<option value="">— select —</option>' + (cur && !CI_STATES.concat(CI_UTS).includes(cur) ? opt(cur) : '')
+    + '<optgroup label="States">' + CI_STATES.map(opt).join('') + '</optgroup><optgroup label="Union territories">' + CI_UTS.map(opt).join('') + '</optgroup>';
+}
+// project names from the Projects tab and from other set-ups, offered as suggestions (any name can be typed)
+function ciProjectNames(){
+  const all = ciContracts.map(c=> c.project_name).concat((pmProjects || []).filter(p=> !p.is_template).map(p=> p.name));
+  return [...new Set(all.map(t=> String(t || '').trim()).filter(Boolean))].sort();
+}
+// bus types already in use (customer set-ups and vendor contracts), offered as suggestions
+function ciBusTypes(){
+  const all = ciContracts.map(c=> c.bus_type).concat(...(vbContracts || []).map(c=> ((c.km_rule && c.km_rule.models) || []).map(m=> m.model)));
+  return [...new Set(all.map(t=> String(t || '').trim()).filter(Boolean))].sort();
 }
 function ciOpenSetup(id){
   const c = id ? ciContract(id) : null, staff = pmStaff();
@@ -6575,10 +6745,21 @@ function ciOpenSetup(id){
   document.getElementById('ciContractTitle').textContent = c ? 'Customer set-up — ' + c.depot_name : 'Add a depot for customer invoices';
   document.getElementById('ciContractBanner').style.display = 'none';
   document.getElementById('ciContractBody').innerHTML =
-    '<div class="row2"><div class="field"><label>Depot</label>' + masterSelectHtml('depot', 'cic-depot', c ? c.depot_name : '') + '</div>'
-    + '<div class="field"><label>Customer (Authority) name</label><input type="text" id="cic-customer" value="' + pmEsc(c ? c.customer_name : '') + '"></div></div>'
+    '<div class="row2"><div class="field"><label>Company name <span style="text-transform:none; letter-spacing:0;">(our company that raises the invoice)</span></label><div class="master-pick"><select id="cic-company">' + ciCompanyOptions(c && c.company_name) + '</select>'
+    + '<button type="button" class="btn small master-add" id="cic-addcompany" title="Add a new company to the list">+</button></div></div>'
+    + '<div class="field"><label>Project name</label><input type="text" id="cic-project" list="cic-projects" autocomplete="off" value="' + pmEsc(c && c.project_name || '') + '">'
+    + '<datalist id="cic-projects">' + ciProjectNames().map(t=> '<option value="' + pmEsc(t) + '"></option>').join('') + '</datalist></div></div>'
+    + '<div class="row2"><div class="field"><label>Depot</label><input type="text" id="cic-depot" list="cic-depots" autocomplete="off" value="' + pmEsc(c && c.depot_name || '') + '">'
+    + '<datalist id="cic-depots">' + [...new Set(((typeof MASTER !== 'undefined' && MASTER.depot) || []).concat(ciContracts.map(x=> x.depot_name)).filter(Boolean))].sort().map(t=> '<option value="' + pmEsc(t) + '"></option>').join('') + '</datalist></div>'
+    + '<div class="field"><label>Customer (Authority) name <span style="text-transform:none; letter-spacing:0;">(optional)</span></label><input type="text" id="cic-customer" value="' + pmEsc(c ? c.customer_name : '') + '"></div></div>'
+    + '<div class="row2"><div class="field"><label>City</label><input type="text" id="cic-city" list="cic-cities" autocomplete="off" value="' + pmEsc(c && c.city || '') + '">'
+    + '<datalist id="cic-cities">' + [...new Set(ciContracts.map(x=> x.city).filter(Boolean))].sort().map(t=> '<option value="' + pmEsc(t) + '"></option>').join('') + '</datalist></div>'
+    + '<div class="field"><label>State</label><select id="cic-state">' + ciStateOptions(c && c.state) + '</select></div></div>'
     + '<div class="row2"><div class="field"><label>Customer GSTIN <span style="text-transform:none; letter-spacing:0;">(optional)</span></label><input type="text" id="cic-gstin" value="' + pmEsc(c && c.customer_gstin || '') + '"></div>'
     + '<div class="field"><label>Agreement / contract ref. <span style="text-transform:none; letter-spacing:0;">(optional)</span></label><input type="text" id="cic-ref" value="' + pmEsc(c && c.contract_ref || '') + '"></div></div>'
+    + '<div class="row2"><div class="field"><label>Bus type <span style="text-transform:none; letter-spacing:0;">(e.g. 12m AC, 9m Non-AC)</span></label><input type="text" id="cic-bustype" list="cic-bustypes" autocomplete="off" value="' + pmEsc(c && c.bus_type || '') + '">'
+    + '<datalist id="cic-bustypes">' + ciBusTypes().map(t=> '<option value="' + pmEsc(t) + '"></option>').join('') + '</datalist></div>'
+    + '<div class="field"><label>Billing frequency</label><select id="cic-frequency"><option value="monthly">Monthly (one invoice a month)</option><option value="fortnightly"' + (ciIsFortnightly(c) ? ' selected' : '') + '>Fortnightly (1st–15th and 16th–month end)</option></select></div></div>'
     + '<div class="row2"><div class="field"><label>Rate per KM <span style="text-transform:none; letter-spacing:0;">(₹ excl. GST, optional: an invoice at a different rate is flagged)</span></label>' + vbNumInputHtml('', 'id="cic-rate"', c ? c.rate_per_km : '', 140) + '</div>'
     + '<div class="field"><label>GST %</label>' + vbNumInputHtml('', 'id="cic-gst"', c ? c.gst_rate : 18, 90) + '</div></div>'
     + '<div class="row2"><div class="field"><label>Starts</label><input type="date" id="cic-start" value="' + (c ? c.start_date : vbToday().slice(0, 8) + '01') + '"></div>'
@@ -6586,18 +6767,23 @@ function ciOpenSetup(id){
     + (c ? '<div class="field"><label>Status</label><select id="cic-status"><option value="active"' + (c.status === 'active' ? ' selected' : '') + '>Active</option><option value="closed"' + (c.status === 'closed' ? ' selected' : '') + '>Closed (no new invoices)</option></select></div>' : '')
     + '<div class="panel" style="margin:10px 0;"><div class="panel-title">The five levels <span class="count">who does what at this depot</span></div>'
     + CI_LEVELS.map(l=> '<div class="field"><label>' + l.short + ' · ' + l.label + ' <span style="text-transform:none; letter-spacing:0;">(' + l.hint + ')</span></label><select id="cic-' + l.key + '">' + opts(c && c[l.field]) + '</select></div>').join('') + '</div>';
+  document.getElementById('cic-addcompany').onclick = ()=> openNewCompanyModal('cic');
   document.getElementById('ciContractSaveBtn').textContent = c ? 'Save changes' : 'Add the depot';
   document.getElementById('ciContractOverlay').style.display = 'flex';
 }
 async function ciSaveSetup(){
   const x = ciSetup; if(!x) return;
+  if(x.viewer) return ciSaveAccess();
   const val = id=> { const el = document.getElementById(id); return el ? el.value : ''; };
   const btn = document.getElementById('ciContractSaveBtn'); btn.disabled = true;
   try{
-    const { error } = await db.rpc('ci_save_contract', { p_id:x.id, p_depot:val('cic-depot'), p_customer:val('cic-customer'), p_gstin:val('cic-gstin') || null, p_ref:val('cic-ref') || null,
+    const busType = val('cic-bustype').trim(), fortnightly = val('cic-frequency') === 'fortnightly';
+    const coSel = document.getElementById('cic-company'), company = coSel && coSel.value ? coSel.options[coSel.selectedIndex].text : '', project = val('cic-project').trim(), city = val('cic-city').trim(), state = val('cic-state');
+    const { error } = await db.rpc('ci_save_contract', Object.assign({ p_id:x.id, p_depot:val('cic-depot'), p_customer:val('cic-customer'), p_gstin:val('cic-gstin') || null, p_ref:val('cic-ref') || null,
       p_rate:val('cic-rate') === '' ? null : vbVal(val('cic-rate')), p_gst:vbVal(val('cic-gst')), p_start:val('cic-start') || null, p_end:val('cic-end') || null, p_status:val('cic-status') || null,
-      p_l1:val('cic-l1') || null, p_l2:val('cic-l2') || null, p_l3:val('cic-l3') || null, p_l4:val('cic-l4') || null, p_l5:val('cic-l5') || null });
-    if(error) throw error;
+      p_l1:val('cic-l1') || null, p_l2:val('cic-l2') || null, p_l3:val('cic-l3') || null, p_l4:val('cic-l4') || null, p_l5:val('cic-l5') || null }, busType ? { p_bus_type:busType } : {}, fortnightly ? { p_frequency:'fortnightly' } : {}, company ? { p_company:company } : {}, project ? { p_project:project } : {}, city ? { p_city:city } : {}, state ? { p_state:state } : {}));
+    if(error && !val('cic-customer').trim() && /Enter the customer/.test(error.message || '')) throw new Error('To save without a customer name, first run supabase-customer-invoices-frequency.sql in the Supabase SQL Editor.');
+    if(error) throw ((busType || fortnightly || company || project || city || state) && /ci_save_contract/.test(error.message || '') ? new Error('To save the company, project, city, state, bus type or fortnightly billing, first run supabase-customer-invoices-frequency.sql in the Supabase SQL Editor.') : error);
     document.getElementById('ciContractOverlay').style.display = 'none';
     await ciLoad(); ciRender(); taApplySubnav();
     showBanner('globalBanner', x.id ? 'Customer set-up saved.' : 'Depot added. Start the month to begin the first invoice cycle.', 'success');
@@ -6612,17 +6798,31 @@ function ciOpenStart(){
   const d = new Date(); d.setDate(1); d.setMonth(d.getMonth() - 1);
   document.getElementById('ciNewBanner').style.display = 'none';
   document.getElementById('ciNewMonth').value = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0');
-  document.getElementById('ciNewContract').innerHTML = mine.map(c=> '<option value="' + c.id + '">' + pmEsc(c.depot_name + ' — ' + c.customer_name) + '</option>').join('');
+  document.getElementById('ciNewContract').innerHTML = mine.map(c=> '<option value="' + c.id + '">' + pmEsc(ciName(c)) + '</option>').join('');
   document.getElementById('ciNewAllBtn').style.display = isAdm ? '' : 'none';
+  document.getElementById('ciNewFortnight').value = '1';
+  ciNewSyncFortnight();
   document.getElementById('ciNewOverlay').style.display = 'flex';
+}
+// the fortnight is asked only when the chosen depot is billed fortnightly
+function ciNewSyncFortnight(){
+  const c = ciContract(Number(document.getElementById('ciNewContract').value));
+  document.getElementById('ciNewFortnightField').style.display = ciIsFortnightly(c) ? '' : 'none';
 }
 async function ciStart(all){
   const m = document.getElementById('ciNewMonth').value; if(!m){ showBanner('ciNewBanner', 'Choose the month.', 'error'); return; }
+  const halfBox = document.getElementById('ciNewFortnightField');
+  if(all && halfBox.style.display === 'none' && ciContracts.some(c=> c.status === 'active' && ciIsFortnightly(c))){
+    halfBox.style.display = '';
+    showBanner('ciNewBanner', 'Some depots are billed fortnightly. Choose the fortnight for them, then click “Start every depot” again.', 'error');
+    return;
+  }
   const btn = document.getElementById(all ? 'ciNewAllBtn' : 'ciNewOneBtn'); btn.disabled = true;
   try{
     let r;
-    if(all){ r = await db.rpc('ci_start_month', { p_month:m + '-01' }); if(r.error) throw r.error; }
-    else { const id = Number(document.getElementById('ciNewContract').value); if(!id) throw new Error('Choose the depot.'); r = await db.rpc('ci_start_invoice', { p_contract_id:id, p_month:m + '-01' }); if(r.error) throw r.error; }
+    const half = Number(document.getElementById('ciNewFortnight').value);
+    if(all){ r = await db.rpc('ci_start_month', Object.assign({ p_month:m + '-01' }, ciContracts.some(ciIsFortnightly) ? { p_fortnight:half } : {})); if(r.error) throw r.error; }
+    else { const id = Number(document.getElementById('ciNewContract').value); if(!id) throw new Error('Choose the depot.'); r = await db.rpc('ci_start_invoice', Object.assign({ p_contract_id:id, p_month:m + '-01' }, ciIsFortnightly(ciContract(id)) ? { p_fortnight:half } : {})); if(r.error) throw r.error; }
     document.getElementById('ciNewOverlay').style.display = 'none';
     await ciLoad(); ciRender();
     showBanner('globalBanner', all ? r.data + ' invoice cycle(s) started for ' + vbMonth(m + '-01') + '.' : 'Invoice cycle started.', 'success');
@@ -6808,7 +7008,7 @@ function ciRenderInvoice(){
   const now = ciLevelOf(i), nowN = now ? now.n : (i.status === 'closed' ? 6 : 0);
   const mayAct = lv=> !!now && now.n === lv && (me.indexOf('l' + lv) >= 0 || isAdm);
   const state = lv=> nowN === lv ? 'now' : nowN > lv ? 'done' : '';
-  document.getElementById('ciBillTitle').innerHTML = pmEsc(i.ref_no) + ' <span class="pm-sub">· ' + pmEsc(c.customer_name) + ' · ' + pmEsc(c.depot_name) + ' · ' + vbMonth(i.period_month) + '</span> ' + ciStatusChip(i) + (i.supplementary ? ' <span class="pm-chip">Supplementary</span>' : '');
+  document.getElementById('ciBillTitle').innerHTML = pmEsc(i.ref_no) + ' <span class="pm-sub">· ' + [c.company_name, c.customer_name].filter(Boolean).map(x=> pmEsc(x) + ' ').join('→ ') + (c.company_name || c.customer_name ? '· ' : '') + pmEsc(c.depot_name) + (c.project_name ? ' · ' + pmEsc(c.project_name) : '') + (c.bus_type ? ' · ' + pmEsc(c.bus_type) : '') + ' · ' + ciPeriod(i) + '</span> ' + ciStatusChip(i) + (i.supplementary ? ' <span class="pm-chip">Supplementary</span>' : '');
   const btn = (act, label, cls)=> '<button type="button" class="btn ' + (cls || '') + '" data-ci-act="' + act + '">' + label + '</button>';
   let body = ciStepperHtml(i);
 
@@ -7004,14 +7204,20 @@ function attachCustomerInvEvents(){
     const k = e.target.closest('[data-ci-kpi]'); if(k){ ciFilter.kpi = ciFilter.kpi === k.dataset.ciKpi ? '' : k.dataset.ciKpi; ciRender(); return; }
     if(e.target.closest('#cifClear')){ ciFilter = { kpi:'', contract:'', status:'', month:'', q:'' }; ciRender(); return; }
     if(e.target.closest('[data-ci-addc]')){ ciOpenSetup(null); return; }
+    const acc = e.target.closest('[data-ci-access]'); if(acc){ ciOpenAccess(acc.dataset.ciAccess); return; }
+    const cfg = e.target.closest('[data-ci-cfg]'); if(cfg){ ciCfgFilter.cfg = ciCfgFilter.cfg === cfg.dataset.ciCfg ? '' : cfg.dataset.ciCfg; ciRender(); return; }
+    if(e.target.closest('#cisClear')){ ciCfgFilter = { cfg:'', q:'', company:'', state:'', freq:'', status:'' }; ciRender(); return; }
     const ec = e.target.closest('[data-ci-editc]'); if(ec){ ciOpenSetup(Number(ec.dataset.ciEditc)); return; }
     const op = e.target.closest('[data-ci-open]'); if(op) ciOpen(Number(op.dataset.ciOpen));
   });
   page.addEventListener('change', (e)=> {
+    const key = { cisCompany:'company', cisState:'state', cisFreq:'freq', cisStatus:'status' }[e.target.id];
+    if(key){ ciCfgFilter[key] = e.target.value; ciRender(); return; }
     if(e.target.id === 'cifContract') ciFilter.contract = e.target.value; else if(e.target.id === 'cifMonth') ciFilter.month = e.target.value; else if(e.target.id === 'cifStatus') ciFilter.status = e.target.value; else return;
     ciRender();
   });
   page.addEventListener('input', (e)=> {
+    if(e.target.id === 'cisQ'){ ciCfgFilter.q = e.target.value; const at = e.target.selectionStart; ciRender(); const s = document.getElementById('cisQ'); if(s){ s.focus(); s.setSelectionRange(at, at); } return; }
     if(e.target.id === 'cifQ'){ ciFilter.q = e.target.value; const pos = e.target.selectionStart; ciRender(); const q = document.getElementById('cifQ'); if(q){ q.focus(); q.setSelectionRange(pos, pos); } }
   });
   let browseKind = '';
@@ -7058,6 +7264,7 @@ function attachCustomerInvEvents(){
   document.getElementById('ciContractOverlay').addEventListener('input', (e)=> { if(e.target.classList.contains('vb-n')) vbFormatTyped(e.target); });
   document.getElementById('ciNewCloseBtn').addEventListener('click', ()=> { document.getElementById('ciNewOverlay').style.display = 'none'; });
   document.getElementById('ciNewOneBtn').addEventListener('click', ()=> ciStart(false));
+  document.getElementById('ciNewContract').addEventListener('change', ciNewSyncFortnight);
   document.getElementById('ciNewAllBtn').addEventListener('click', ()=> ciStart(true));
 }
 
@@ -11911,6 +12118,7 @@ async function handleNewCompanySubmit(e){
     const { data, error } = await db.from('companies').insert({ name, address }).select().single();
     if(error) throw error;
     await loadCompanies();
+    if(newCompanyTargetPrefix === 'cic') document.getElementById('cic-company').innerHTML = ciCompanyOptions();     // this list is not one of the Letters lists
     document.getElementById(newCompanyTargetPrefix + '-company').value = data.id;
     if(newCompanyTargetPrefix === 'nl') handleNlCompanyChange();
     closeNewCompanyModal();
