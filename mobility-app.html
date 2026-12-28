@@ -1437,6 +1437,7 @@ th.ts-h:hover{ color:var(--accent); }
           <button class="btn small active" data-vb-tab="bills">Bills</button>
           <button class="btn small" data-vb-tab="contracts" style="display:none;">Contracts &amp; set-up</button>
           <button class="btn small" data-vb-tab="mis" style="display:none;">MIS</button>
+          <button class="btn small" data-vb-tab="access" style="display:none;">Who can see</button>
         </div>
         <div class="pm-toolbar-right"><button class="btn small primary" id="vbAsBidderBtn" style="display:none;">📤 Submit my bills (as bidder)</button> <button class="btn small" id="vbRefreshBtn">↻ Refresh</button></div>
       </div>
@@ -1712,6 +1713,17 @@ th.ts-h:hover{ color:var(--accent); }
   </div>
 </div>
 
+<div id="vbAccessOverlay" class="modal-overlay" style="display:none;">
+  <div class="modal-box">
+    <div class="modal-header">
+      <div class="panel-title" style="border:none; margin:0; padding:0;">Who can see vendor bills</div>
+      <button class="btn small" id="vbAccessCloseBtn">✕ Close</button>
+    </div>
+    <div id="vbAccessBanner" class="banner"></div>
+    <div id="vbAccessBody"></div>
+    <button class="btn primary" id="vbAccessSaveBtn" style="width:100%; justify-content:center; padding:11px; margin-top:10px;">Save</button>
+  </div>
+</div>
 <div id="vbContractOverlay" class="modal-overlay" style="display:none;">
   <div class="modal-box modal-box-wide">
     <div class="modal-header">
@@ -2615,6 +2627,7 @@ th.ts-h:hover{ color:var(--accent); }
         <div class="row2">
           <div class="field"><label>Approver 1</label><select id="nt-t-approver1"></select></div>
           <div class="field"><label>Approver 2</label><select id="nt-t-approver2"></select></div>
+          <div class="field"><label>Approver 3 (final)</label><select id="nt-t-approver3"></select></div>
         </div>
         <div class="hint" style="font-size:11px; color:var(--faint); margin-bottom:10px;">Both approvers must sign off before any bidder can be awarded this tender.</div>
 
@@ -2727,6 +2740,7 @@ th.ts-h:hover{ color:var(--accent); }
             <div class="row2">
               <div class="field"><label>Approver 1</label><select id="td-t-approver1"></select></div>
               <div class="field"><label>Approver 2</label><select id="td-t-approver2"></select></div>
+              <div class="field"><label>Approver 3 (final)</label><select id="td-t-approver3"></select></div>
             </div>
             <div class="hint" style="font-size:11px; color:var(--faint); margin-bottom:10px;">Both approvers must sign off before any bidder can be awarded.</div>
             <button type="button" class="btn primary" id="tenderDetailSaveBtn">Save Master Details</button>
@@ -3844,6 +3858,124 @@ function vbRolesOf(c){
 function vbCan(c, roles){ const r = vbRolesOf(c); return roles.some(x=> r.indexOf(x) >= 0); }
 function vbStaffHasRole(){ return vbContracts.some(c=> vbRolesOf(c).some(r=> r !== 'vendor')); }
 
+// ---------- who can see vendor bills (set up by an admin in Vendor Bills > Who can see; the database enforces it) ----------
+let vbAccess = [], vbAccessReady = false;          // ready once supabase-vendor-bills-access.sql has been run
+const VB_VIEW_SCOPES = ['all', 'depot', 'expense', 'contract'];
+function vbGrants(uid){ return vbAccess.filter(a=> a.user_id === uid); }
+function vbMyViewGrant(){ return !!myProfile && vbGrants(myProfile.id).some(a=> VB_VIEW_SCOPES.indexOf(a.scope) >= 0); }
+function vbIsBidderHere(){ return !!myProfile && vbContracts.some(c=> c.vendor_user === myProfile.id); }
+// does this person get the company dashboard? an admin, a step on a contract, or view access given by an admin
+function vbStaffDash(){ return !!myProfile && (!!myProfile.is_admin || vbStaffHasRole() || vbMyViewGrant()); }
+// a staff login that only submits bills: Vendor Bills opens the submission screen, not the company dashboard
+function vbSubmitterOnly(){ return vbAccessReady && !!myProfile && !myProfile.is_vendor && !viewAsId && !vbStaffDash() && vbIsBidderHere(); }
+// the admin limited this login to the bill submission screen
+function vbOnlySubmitScreen(){ return vbSubmitterOnly() && vbGrants(myProfile.id).some(a=> a.scope === 'submit_only'); }
+async function vbOpenView(){
+  vbRenderStaff();
+  try{ await vbLoad(); }catch(e){ console.warn('vendor bills:', e); }
+  if(vbSubmitterOnly()){ await vbEnterBidderMode(); return; }
+  vbRenderStaff();
+}
+async function vbApplyAccess(){
+  if(!vbOnlySubmitScreen()) return;
+  await vbEnterBidderMode();
+  document.getElementById('vpBackBtn').style.display = 'none';
+}
+
+// ----- the admin page -----
+const vbDepotsInUse = ()=> [...new Set(vbContracts.map(c=> c.depot_name).filter(Boolean))].sort();
+const vbExpensesInUse = ()=> [...new Set(vbContracts.map(c=> String(c.expense_head || '').trim()).filter(Boolean))].sort();
+const vbContractLabel = c=> (c.vendor_name || '—') + (c.depot_name ? ' — ' + c.depot_name : '');
+const vbStepContracts = uid=> vbContracts.filter(c=> VB_CHAIN.some(st=> c[st.field] === uid));
+function vbSeesHtml(uid, acts, submits){
+  const g = vbGrants(uid), chip = (t, cls)=> '<span class="pm-chip ' + (cls || '') + '" style="margin:2px 4px 2px 0;">' + pmEsc(t) + '</span>';
+  if(g.some(a=> a.scope === 'submit_only')) return chip('Bill submission screen only', 'warn');
+  if(g.some(a=> a.scope === 'all')) return chip('Full dashboard (view only)', 'ok');
+  let h = g.map(a=> { const c = a.scope === 'contract' ? vbContracts.find(x=> String(x.id) === a.value) : null;
+    return chip(a.scope === 'depot' ? 'Depot: ' + a.value : a.scope === 'expense' ? 'Expense type: ' + a.value : 'Contract: ' + (c ? vbContractLabel(c) : 'removed'), 'ok'); }).join('');
+  if(acts.length) h += chip(h ? 'and contracts with own step' : 'Contracts with own step');
+  if(!h) h = submits.length ? chip('Own bills only') : chip('Nothing', 'bad');
+  return h;
+}
+function vbRenderAccess(box){
+  if(!vbAccessReady){ box.innerHTML = '<div class="empty-state">Run <b>supabase-vendor-bills-access.sql</b> in the Supabase SQL Editor first, then click Refresh.</div>'; return; }
+  const staff = pmStaff(), admins = staff.filter(p=> p.is_admin);
+  const info = staff.filter(p=> !p.is_admin).map(p=> ({ p, submits:vbContracts.filter(c=> c.vendor_user === p.id), acts:vbStepContracts(p.id), grants:vbGrants(p.id) }))
+    .filter(x=> x.submits.length || x.acts.length || x.grants.length).sort((a, b)=> String(a.p.display_name).localeCompare(String(b.p.display_name)));
+  const count = (list, one)=> list.length ? '<span title="' + pmEsc(list.map(vbContractLabel).join(', ')) + '">' + list.length + ' ' + one + (list.length === 1 ? '' : 's') + '</span>' : '<span class="pm-sub">—</span>';
+  const rows = info.map(x=> '<tr><td><b>' + pmEsc(x.p.display_name) + '</b><div class="pm-sub">' + pmEsc(x.p.email || '') + '</div></td><td>' + count(x.submits, 'contract') + '</td><td>' + count(x.acts, 'contract') + '</td>'
+    + '<td>' + vbSeesHtml(x.p.id, x.acts, x.submits) + '</td><td><button type="button" class="btn small" data-vb-access="' + x.p.id + '">Change</button></td></tr>').join('');
+  const subRows = vbContracts.map(c=> '<tr><td><b>' + pmEsc(c.vendor_name || '—') + '</b><div class="pm-sub">' + pmEsc(c.depot_name || '') + '</div></td>'
+    + '<td>' + (c.vendor_user ? pmEsc(pmWho(c.vendor_user)) + (!profileById[c.vendor_user] ? '' : profileById[c.vendor_user].is_vendor ? ' <span class="pm-chip">Vendor login</span>' : ' <span class="pm-chip warn">JBM staff</span>') : '<span class="pm-chip bad">Nobody yet</span>') + '</td>'
+    + '<td><button type="button" class="btn small" data-vb-editc="' + c.id + '">Open contract</button></td></tr>').join('');
+  box.innerHTML = '<div style="margin-bottom:10px;"><button type="button" class="btn small primary" data-vb-access="">+ Give someone access</button></div>'
+    + '<div class="panel" style="margin-bottom:14px; padding:12px 14px; font-size:13px; color:var(--muted);">A person sees the bills they submit and the contracts where they hold a step. Anything more is given here, and is view only. The tick in User Management only shows the tab. Admins see everything: ' + pmEsc(admins.map(p=> p.display_name).join(', ') || '—') + '.</div>'
+    + '<div class="panel" style="margin-bottom:14px;"><div class="panel-title">Who can see what <span class="count">' + info.length + '</span></div>'
+    + (rows ? '<div class="table-wrap"><table><thead><tr><th>Person</th><th>Submits bills for</th><th>Holds a step on</th><th>Can see</th><th></th></tr></thead><tbody>' + rows + '</tbody></table></div>' : '<div class="empty-state">Nobody apart from the admins yet.</div>') + '</div>'
+    + '<div class="panel"><div class="panel-title">Who submits the bills <span class="count">' + vbContracts.length + '</span></div>'
+    + '<div class="pm-sub" style="margin-bottom:8px;">The submitter is the “Bidder login” of the contract; change it inside the contract.</div>'
+    + (subRows ? '<div class="table-wrap"><table><thead><tr><th>Vendor / depot</th><th>Submitted by</th><th></th></tr></thead><tbody>' + subRows + '</tbody></table></div>' : '<div class="empty-state">No contract yet.</div>') + '</div>';
+}
+function vbAccessPerson(){
+  const uid = document.getElementById('vba-user').value;
+  const submits = vbContracts.filter(c=> c.vendor_user === uid), acts = vbStepContracts(uid);
+  const g = vbGrants(uid), mode = g.some(a=> a.scope === 'submit_only') ? 'submit_only' : g.some(a=> a.scope === 'all') ? 'all' : g.length ? 'some' : 'own';
+  const r = document.querySelector('input[name="vba-mode"][value="' + mode + '"]'); if(r) r.checked = true;
+  document.querySelectorAll('#vbAccessBody input[data-vba]').forEach(b=> { b.checked = g.some(a=> a.scope === b.dataset.vba && a.value === b.value); });
+  document.getElementById('vba-info').innerHTML = !uid ? '' : 'Submits bills for: <b>' + pmEsc(submits.map(vbContractLabel).join(', ') || 'no contract') + '</b><br>Holds a step on: <b>' + pmEsc(acts.map(vbContractLabel).join(', ') || 'no contract') + '</b>';
+  vbAccessMode();
+}
+function vbAccessMode(){
+  const r = document.querySelector('input[name="vba-mode"]:checked');
+  document.getElementById('vba-some').style.display = r && r.value === 'some' ? '' : 'none';
+}
+function vbOpenAccess(userId){
+  const staff = pmStaff().filter(p=> !p.is_admin).sort((a, b)=> String(a.display_name).localeCompare(String(b.display_name)));
+  const radio = (v, title, hint)=> '<label style="display:flex; gap:8px; align-items:flex-start; text-transform:none; letter-spacing:0; margin-bottom:8px; cursor:pointer;"><input type="radio" name="vba-mode" value="' + v + '" style="width:auto; margin-top:3px;"><span><b>' + title + '</b><div class="pm-sub">' + hint + '</div></span></label>';
+  const checks = (title, scope, list)=> list.length ? '<div class="field"><label>' + title + '</label><div style="max-height:130px; overflow:auto; border:1px solid var(--border); border-radius:8px; padding:6px 10px;">'
+    + list.map(x=> '<label style="display:flex; gap:8px; align-items:center; text-transform:none; letter-spacing:0; margin:2px 0;"><input type="checkbox" data-vba="' + scope + '" value="' + pmEsc(x[0]) + '" style="width:auto;">' + pmEsc(x[1]) + '</label>').join('') + '</div></div>' : '';
+  document.getElementById('vbAccessBanner').style.display = 'none';
+  document.getElementById('vbAccessBody').innerHTML = '<div class="field"><label>Person</label><select id="vba-user"' + (userId ? ' disabled' : '') + '><option value="">— select —</option>'
+    + staff.map(p=> '<option value="' + p.id + '"' + (p.id === userId ? ' selected' : '') + '>' + pmEsc(p.display_name + (p.email ? ' — ' + p.email : '')) + '</option>').join('') + '</select></div>'
+    + '<div id="vba-info" class="pm-sub" style="margin-bottom:10px;"></div>'
+    + '<div class="field"><label>What can this person see in Vendor Bills?</label></div>'
+    + radio('own', 'Only their own work', 'The bills they submit and the contracts where they hold a step')
+    + radio('all', 'Full dashboard', 'Every contract and bill, view only')
+    + radio('some', 'Selected depots, expense types or contracts', 'View only')
+    + radio('submit_only', 'Bill submission screen only', 'Lands straight on “My Bills”; the rest of TrackIt is hidden. For people who only submit bills')
+    + '<div id="vba-some" style="display:none;">' + checks('Depots', 'depot', vbDepotsInUse().map(x=> [x, x])) + checks('Expense types', 'expense', vbExpensesInUse().map(x=> [x, x])) + checks('Contracts', 'contract', vbContracts.map(c=> [String(c.id), vbContractLabel(c)])) + '</div>';
+  document.getElementById('vbAccessOverlay').style.display = 'flex';
+  vbAccessPerson();
+}
+async function vbSaveAccess(){
+  const btn = document.getElementById('vbAccessSaveBtn');
+  btn.disabled = true;
+  try{
+    if(vaReadOnly()) throw new Error('Preview mode is read-only.');
+    const uid = document.getElementById('vba-user').value;
+    if(!uid) throw new Error('Select the person.');
+    const mode = (document.querySelector('input[name="vba-mode"]:checked') || {}).value || 'own';
+    let rows = [];
+    if(mode === 'all') rows = [{ scope:'all' }];
+    else if(mode === 'submit_only'){
+      if(!vbContracts.some(c=> c.vendor_user === uid)) throw new Error('This person is not the bidder of any contract yet. Set them as “Bidder login” in the contract first.');
+      rows = [{ scope:'submit_only' }];
+    } else if(mode === 'some'){
+      rows = [...document.querySelectorAll('#vba-some input[data-vba]:checked')].map(b=> ({ scope:b.dataset.vba, value:b.value }));
+      if(!rows.length) throw new Error('Tick at least one depot, expense type or contract.');
+    }
+    const { error } = await db.rpc('vb_set_access', { p_user:uid, p_rows:rows });
+    if(error) throw error;
+    document.getElementById('vbAccessOverlay').style.display = 'none';
+    await vbLoad(); vbRenderStaff();
+    showBanner('globalBanner', 'Saved. It applies the next time ' + pmWho(uid) + ' opens or refreshes TrackIt.', 'success');
+  }catch(err){
+    showBanner('vbAccessBanner', err.message, 'error');
+  }finally{
+    btn.disabled = false;
+  }
+}
+
 // ---------- the management fee bill: a second bill of the same month, raised after a monthly bill was submitted with the tick "management fee bill will be submitted separately" ----------
 const VB_FEE_REMIND_DAYS = 30;
 function vbIsFee(b){ return !!(b && b.bill_kind === 'mgmt_fee'); }
@@ -3959,6 +4091,8 @@ async function vbLoad(){
   }
   const b = await db.from('vb_bills').select('*').order('created_at', { ascending:false });
   if(b.error) throw b.error;
+  const ac = await db.from('vb_access').select('*');
+  vbAccessReady = !ac.error; vbAccess = ac.error ? [] : (ac.data || []);
   vbContracts = c.data || []; vbBills = b.data || []; vbAvailable = true;
   vbBoardPays = null;
   vbMisData = null;                                                                 // the MIS reloads its extra data (payments, driver lines) after any change
@@ -4703,9 +4837,13 @@ function vbRenderStaff(){
   document.querySelectorAll('[data-vb-tab]').forEach(b=> b.classList.toggle('active', b.dataset.vbTab === vbTab));
   document.querySelector('[data-vb-tab="contracts"]').style.display = (myProfile && myProfile.is_admin) ? '' : 'none';
   document.querySelector('[data-vb-tab="mis"]').style.display = (myProfile && myProfile.is_admin) ? '' : 'none';
+  document.querySelector('[data-vb-tab="access"]').style.display = (myProfile && myProfile.is_admin) ? '' : 'none';
   const asBid = document.getElementById('vbAsBidderBtn'); if(asBid) asBid.style.display = (myProfile && vbContracts.some(c=> c.vendor_user === myProfile.id)) ? '' : 'none';
   if(vbTab === 'contracts' && myProfile && myProfile.is_admin){ vbRenderContracts(box); return; }
   if(vbTab === 'mis' && myProfile && myProfile.is_admin){ vbRenderMis(box); return; }
+  if(vbTab === 'access' && myProfile && myProfile.is_admin){ vbRenderAccess(box); return; }
+  if(vbSubmitterOnly()){ box.innerHTML = '<div class="empty-state">Opening your bills…</div>'; return; }          // submits bills only: no company dashboard
+  if(vbAccessReady && !viewAsId && !vbStaffDash()){ box.innerHTML = '<div class="empty-state">You have not been given access to view vendor bills. Please ask an admin (Vendor Bills › Who can see).</div>'; return; }
 
   const today = vbToday();
   const live = vbBills.filter(b=> b.status !== 'draft');            // staff never see vendor drafts (the database hides them too) ...
@@ -6267,6 +6405,7 @@ async function vbLeaveBidderMode(){
   document.getElementById('vpTabTenders').style.display = '';
   document.getElementById('vpBackBtn').style.display = 'none';
   try{ await vbLoad(); }catch(e){ console.warn(e); }
+  if(vbSubmitterOnly()){ switchView('homeView'); return; }
   if(typeof switchView === 'function') switchView('billsView');
   vbRenderStaff();
 }
@@ -6344,6 +6483,7 @@ function attachBillsEvents(){
   const page = document.getElementById('billsView');
   page.addEventListener('click', (e)=> {
     const tab = e.target.closest('[data-vb-tab]'); if(tab){ vbTab = tab.dataset.vbTab; vbRenderStaff(); return; }
+    const acc = e.target.closest('[data-vb-access]'); if(acc){ vbOpenAccess(acc.dataset.vbAccess); return; }
     if(e.target.closest('#vbRefreshBtn')){ vbMisError = ''; vbLoad().then(vbRenderStaff); return; }
     if(e.target.closest('#vbMisCsv')){ vbMisCsv(); return; }
     if(e.target.closest('#vbMisRetry')){ vbMisError = ''; vbRenderStaff(); return; }
@@ -6431,6 +6571,9 @@ function attachBillsEvents(){
   document.getElementById('vpTabTenders').addEventListener('click', ()=> vpShowSection('tenders'));
   document.getElementById('vpTabBills').addEventListener('click', ()=> vpShowSection('bills'));
   document.getElementById('vbAsBidderBtn').addEventListener('click', ()=> vbEnterBidderMode());
+  const acOv = document.getElementById('vbAccessOverlay');
+  acOv.addEventListener('click', e=> { if(e.target.id === 'vbAccessOverlay' || e.target.closest('#vbAccessCloseBtn')) acOv.style.display = 'none'; else if(e.target.closest('#vbAccessSaveBtn')) vbSaveAccess(); });
+  acOv.addEventListener('change', e=> { if(e.target.id === 'vba-user') vbAccessPerson(); else if(e.target.name === 'vba-mode') vbAccessMode(); });
   document.getElementById('vpBackBtn').addEventListener('click', ()=> vbLeaveBidderMode());
   document.getElementById('vbNewBillCloseBtn').addEventListener('click', ()=> { document.getElementById('vbNewBillOverlay').style.display = 'none'; });
   document.getElementById('vbNewBillCreateBtn').addEventListener('click', vbCreateNewBill);
@@ -6451,6 +6594,44 @@ const CI_LEVELS = [
   { n:4, key:'l4', status:'collection',     field:'l4_id', label:'Collection',        short:'Level 4', hint:'records the money received against the invoice' },
   { n:5, key:'l5', status:'reconciliation', field:'l5_id', label:'Reconciliation',    short:'Level 5', hint:'records the deductions, reconciles the invoice with the payment and uploads the payment advice' }
 ];
+// ----- due dates: each level has "due days" counted from the end of the billed period (month end; the 15th for a first fortnight)
+function ciPeriodEnd(i){ const p = String(i.period_month).slice(0, 10).split('-').map(Number); return new Date(p[0], p[1] - 1, i.fortnight === 1 ? 15 : new Date(p[0], p[1], 0).getDate()); }
+function ciDueDate(i, l){
+  const c = ciContract(i.contract_id), n = c ? c[l.key + '_due_days'] : null;
+  if(n == null) return null;
+  const d = ciPeriodEnd(i); d.setDate(d.getDate() + Number(n)); return d;
+}
+const ciIso = d=> d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+// whole days from the due date to another day (positive = late)
+const ciDaysLate = (due, day)=> Math.round((Date.UTC(day.getFullYear(), day.getMonth(), day.getDate()) - Date.UTC(due.getFullYear(), due.getMonth(), due.getDate())) / 86400000);
+// the level an open invoice is at now, when it is due and how late it is
+function ciDueNow(i){
+  const l = ciLevelOf(i); if(!l) return null;
+  const due = ciDueDate(i, l);
+  return due ? { due, late:ciDaysLate(due, new Date()) } : null;
+}
+const ciIsOverdue = i=> { const x = ciDueNow(i); return !!x && x.late > 0; };
+const ciDays = n=> n + (n === 1 ? ' day' : ' days');
+function ciDueCell(i){
+  if(!ciLevelOf(i)) return '<span class="pm-sub">—</span>';
+  const x = ciDueNow(i);
+  if(!x) return '<span class="pm-sub">not set</span>';
+  return fmtDate(ciIso(x.due)) + (x.late > 0 ? '<div><span class="pm-chip bad">' + ciDays(x.late) + ' overdue</span></div>' : '<div class="pm-sub">' + (x.late === 0 ? 'due today' : 'in ' + ciDays(-x.late)) + '</div>');
+}
+// planned against actual, level by level
+function ciTimelineHtml(i){
+  const at = CI_LEVELS.findIndex(l=> l.status === i.status), done = i.status === 'closed' ? 5 : Math.max(0, at);
+  if(!CI_LEVELS.some(l=> ciDueDate(i, l))) return '';
+  const when = [i.l1_at, i.l2_at, i.l3_at, i.l4_at, i.l5_at];
+  const rows = CI_LEVELS.map((l, k)=> {
+    const due = ciDueDate(i, l), actual = k < done && when[k] ? new Date(when[k]) : null;
+    let result = '<span class="pm-sub">—</span>';
+    if(due && actual){ const late = ciDaysLate(due, actual); result = late > 0 ? '<span class="pm-chip bad">Done ' + ciDays(late) + ' late</span>' : '<span class="pm-chip ok">Done on time</span>'; }
+    else if(due && k === at){ const late = ciDaysLate(due, new Date()); result = late > 0 ? '<span class="pm-chip bad">Overdue by ' + ciDays(late) + '</span>' : '<span class="pm-chip warn">' + (late === 0 ? 'Due today' : 'Due in ' + ciDays(-late)) + '</span>'; }
+    return '<tr><td>' + l.short + ' · ' + l.label + '</td><td>' + (due ? fmtDate(ciIso(due)) : '<span class="pm-sub">not set</span>') + '</td><td>' + (actual ? fmtDate(ciIso(actual)) : '<span class="pm-sub">—</span>') + '</td><td>' + result + '</td></tr>';
+  }).join('');
+  return '<div class="table-wrap" style="margin-top:10px;"><table class="vb-table"><thead><tr><th>Level</th><th>Due by</th><th>Done on</th><th>Timeline</th></tr></thead><tbody>' + rows + '</tbody></table></div>';
+}
 const CI_STATUS = {
   km_reco:{ label:'Level 1 · KM reco', cls:'duesoon' }, invoicing:{ label:'Level 2 · Invoice', cls:'pending_review' }, submission:{ label:'Level 3 · Submission', cls:'pending_review' },
   collection:{ label:'Level 4 · Collection', cls:'pending_review' }, reconciliation:{ label:'Level 5 · Reconciliation', cls:'pending_review' }, closed:{ label:'Closed', cls:'ontrack' }, cancelled:{ label:'Cancelled', cls:'closed' }
@@ -6534,7 +6715,7 @@ function ciRender(){
   const live = ciInvoices.filter(i=> i.status !== 'cancelled');
   const cnt = k=> live.filter(i=> i.status === k).length;
   const outstanding = list=> list.reduce((n, i)=> n + Math.max(0, ciTotal(i) - ciRecOf(i) - ciDedOf(i)), 0);
-  const cards = [['me', 'Needs my action', live.filter(ciNeedsMe).length, 'accent'], ['km_reco', 'Level 1 · KM reco', cnt('km_reco'), 'duesoon'], ['invoicing', 'Level 2 · Invoice', cnt('invoicing'), 'pending'],
+  const cards = [['me', 'Needs my action', live.filter(ciNeedsMe).length, 'accent'], ['overdue', 'Overdue', live.filter(ciIsOverdue).length, 'overdue'], ['km_reco', 'Level 1 · KM reco', cnt('km_reco'), 'duesoon'], ['invoicing', 'Level 2 · Invoice', cnt('invoicing'), 'pending'],
     ['submission', 'Level 3 · Submission', cnt('submission'), 'pending'], ['collection', 'Level 4 · Collection', cnt('collection'), 'duesoon'], ['reconciliation', 'Level 5 · Reconciliation', cnt('reconciliation'), 'pending'],
     ['closed', 'Closed', cnt('closed'), 'ontrack'], ['advice', 'Payment advice awaited', live.filter(ciAdviceMissing).length, 'overdue']];
   const kpiHtml = '<div class="kpi-row" style="grid-template-columns:repeat(auto-fit,minmax(140px,1fr));">' + cards.map(c=>
@@ -6548,7 +6729,8 @@ function ciRender(){
     const c = ciContract(i.contract_id) || {};
     if(i.status === 'cancelled' && ciFilter.status !== 'cancelled') return false;
     if(ciFilter.kpi === 'me' && !ciNeedsMe(i)) return false;
-    if(ciFilter.kpi === 'advice' ? !ciAdviceMissing(i) : (ciFilter.kpi && ciFilter.kpi !== 'me' && i.status !== ciFilter.kpi)) return false;
+    if(ciFilter.kpi === 'overdue'){ if(!ciIsOverdue(i)) return false; }
+    else if(ciFilter.kpi === 'advice' ? !ciAdviceMissing(i) : (ciFilter.kpi && ciFilter.kpi !== 'me' && i.status !== ciFilter.kpi)) return false;
     if(ciFilter.contract && String(i.contract_id) !== ciFilter.contract) return false;
     if(ciFilter.status && i.status !== ciFilter.status) return false;
     if(ciFilter.month && String(i.period_month).slice(0, 7) !== ciFilter.month) return false;
@@ -6558,7 +6740,7 @@ function ciRender(){
   const contractOpts = '<option value="">All depots</option>' + ciContracts.map(c=> '<option value="' + c.id + '"' + (String(c.id) === ciFilter.contract ? ' selected' : '') + '>' + pmEsc(ciName(c)) + '</option>').join('');
   const statusOpts = '<option value="">Any status</option>' + Object.keys(CI_STATUS).map(k=> '<option value="' + k + '"' + (k === ciFilter.status ? ' selected' : '') + '>' + CI_STATUS[k].label + '</option>').join('');
   const monthOpts = '<option value="">All months</option>' + months.map(m=> '<option value="' + m + '"' + (m === ciFilter.month ? ' selected' : '') + '>' + vbMonth(m + '-01') + '</option>').join('');
-  const tbl = rows.length ? '<div class="table-wrap"><table><thead><tr><th>Invoice cycle</th><th>Depot / customer</th><th>Period</th><th style="text-align:right;">KM reconciled</th><th>Invoice</th><th style="text-align:right;">Invoice total</th><th style="text-align:right;">Received</th><th>Status</th><th>With</th><th>Days here</th><th></th></tr></thead><tbody>'
+  const tbl = rows.length ? '<div class="table-wrap"><table><thead><tr><th>Invoice cycle</th><th>Depot / customer</th><th>Period</th><th style="text-align:right;">KM reconciled</th><th>Invoice</th><th style="text-align:right;">Invoice total</th><th style="text-align:right;">Received</th><th>Status</th><th>With</th><th>Due by</th><th>Days here</th><th></th></tr></thead><tbody>'
     + rows.map(i=> {
       const c = ciContract(i.contract_id) || {};
       const kmDiff = i.inv_km != null && i.km_reco != null && Math.abs(Number(i.inv_km) - Number(i.km_reco)) > 0.005;
@@ -6568,7 +6750,7 @@ function ciRender(){
         + '<td>' + pmEsc(i.inv_number || '—') + '<div class="pm-sub">' + (i.inv_date ? fmtDate(i.inv_date) : '') + '</div></td>'
         + '<td style="text-align:right;">' + (i.inv_total != null ? vbRs(i.inv_total) : '—') + '</td><td style="text-align:right;">' + (ciRecOf(i) ? vbRs(ciRecOf(i)) : '—') + '</td>'
         + '<td>' + ciStatusChip(i) + (ciNeedsMe(i) ? ' <span class="pm-chip warn">your move</span>' : '') + (ciAdviceMissing(i) ? ' <span class="pm-chip bad">Advice awaited</span>' : '') + '</td>'
-        + '<td class="pm-sub">' + pmEsc(ciWhoAt(i)) + '</td><td class="pm-sub">' + (['closed', 'cancelled'].indexOf(i.status) >= 0 ? '' : ciSince(i) + ' d') + '</td>'
+        + '<td class="pm-sub">' + pmEsc(ciWhoAt(i)) + '</td><td>' + ciDueCell(i) + '</td><td class="pm-sub">' + (['closed', 'cancelled'].indexOf(i.status) >= 0 ? '' : ciSince(i) + ' d') + '</td>'
         + '<td><button type="button" class="btn small" data-ci-open="' + i.id + '">Open</button></td></tr>';
     }).join('') + '</tbody></table></div>'
     : '<div class="empty-state">' + (ciInvoices.length ? 'No invoices match this view.' : (ciContracts.length ? 'No invoice cycle has been started yet. Use “Start the month”.' : 'No customer contract has been set up yet.' + (isAdm ? ' Open “Customer set-up” to add the depots.' : ''))) + '</div>';
@@ -6581,6 +6763,45 @@ function ciRender(){
 }
 
 // ---------- set-up (admin): one customer contract per depot, with the five people ----------
+// ---------- due days (admin) ----------
+const CI_DUE_HELP = 'Due days are counted from the end of the billed month (from the 15th for a first fortnight). For example, 5 on a November invoice means due by 5 December.';
+const ciDaysInput = (id, v)=> '<input type="text" inputmode="numeric" autocomplete="off" maxlength="3" id="' + id + '" value="' + (v == null ? '' : Number(v)) + '" style="text-align:right;">';
+function ciReadDays(id){
+  const el = document.getElementById(id), s = el ? el.value.trim() : '';
+  if(s === '') return null;
+  if(!/^\d{1,3}$/.test(s) || Number(s) > 365) throw new Error('Due days must be a whole number from 0 to 365.');
+  return Number(s);
+}
+async function ciSendDueDays(ids, days, keepBlank){
+  const { data, error } = await db.rpc('ci_set_due_days', { p_ids:ids, p_l1:days[0], p_l2:days[1], p_l3:days[2], p_l4:days[3], p_l5:days[4], p_keep_blank:keepBlank });
+  if(error) throw (/ci_set_due_days/.test(error.message || '') ? new Error('To save due days, first run supabase-customer-invoices-due-days.sql in the Supabase SQL Editor.') : error);
+  return data;
+}
+let ciSetupShown = [];          // the depots listed on the set-up page after its filters
+function ciOpenBulkDue(){
+  const ids = ciSetupShown.slice();
+  if(!ids.length) return;
+  ciSetup = { bulkDue:true, ids };
+  document.getElementById('ciContractTitle').textContent = 'Set due days for ' + ids.length + ' depot' + (ids.length === 1 ? '' : 's');
+  document.getElementById('ciContractBanner').style.display = 'none';
+  document.getElementById('ciContractBody').innerHTML = '<div class="pm-sub" style="margin-bottom:10px;">' + CI_DUE_HELP + '<br>This applies to the <b>' + ids.length + '</b> depot(s) now listed' + (ids.length < ciContracts.length ? ' (your filters leave out ' + (ciContracts.length - ids.length) + ')' : '') + '. A level left blank keeps what each depot already has.</div>'
+    + CI_LEVELS.map(l=> '<div style="display:flex; gap:12px; align-items:center; margin-bottom:8px;"><div style="flex:1;">' + l.short + ' · ' + l.label + '</div><div style="width:110px;">' + ciDaysInput('cib-' + l.key, null) + '</div></div>').join('');
+  document.getElementById('ciContractSaveBtn').textContent = 'Apply due days';
+  document.getElementById('ciContractOverlay').style.display = 'flex';
+}
+async function ciSaveBulkDue(){
+  const x = ciSetup, btn = document.getElementById('ciContractSaveBtn'); btn.disabled = true;
+  try{
+    const days = CI_LEVELS.map(l=> ciReadDays('cib-' + l.key));
+    if(days.every(d=> d == null)) throw new Error('Enter the due days for at least one level.');
+    await ciSendDueDays(x.ids, days, true);
+    document.getElementById('ciContractOverlay').style.display = 'none';
+    await ciLoad(); ciRender();
+    showBanner('globalBanner', 'Due days set for ' + x.ids.length + ' depot(s).', 'success');
+  }catch(err){ showBanner('ciContractBanner', err.message, 'error'); }
+  finally{ btn.disabled = false; }
+}
+
 // ---------- who can see (admin) ----------
 const CI_SCOPES = [['company', 'Companies', 'company_name', 'Company'], ['state', 'States', 'state', 'State'], ['project', 'Projects', 'project_name', 'Project']];
 const ciActsOn = userId=> ciContracts.filter(c=> CI_LEVELS.some(l=> c[l.field] === userId));
@@ -6670,13 +6891,14 @@ async function ciSaveAccess(){
 const CI_CFG = [
   ['l1', 'No Level 1', 'bad'], ['l2', 'No Level 2', 'bad'], ['l3', 'No Level 3', 'bad'], ['l4', 'No Level 4', 'bad'], ['l5', 'No Level 5', 'bad'],
   ['company', 'No company', 'bad'], ['dates', 'Ends before it starts', 'bad'],
-  ['rate', 'No rate per KM', 'warn'], ['customer', 'No customer name', 'warn'], ['gstin', 'No customer GSTIN', 'warn']
+  ['due', 'Due days not set', 'warn'], ['rate', 'No rate per KM', 'warn'], ['customer', 'No customer name', 'warn'], ['gstin', 'No customer GSTIN', 'warn']
 ];
 let ciCfgFilter = { cfg:'', q:'', company:'', state:'', freq:'', status:'' };
 function ciCfgGaps(c){
   const g = CI_LEVELS.filter(l=> !c[l.field]).map(l=> l.key);
   if(!c.company_name) g.push('company');
   if(c.end_date && c.start_date && c.end_date < c.start_date) g.push('dates');
+  if(CI_LEVELS.some(l=> c[l.key + '_due_days'] == null)) g.push('due');
   if(c.rate_per_km == null) g.push('rate');
   if(!c.customer_name) g.push('customer');
   if(!c.customer_gstin) g.push('gstin');
@@ -6710,9 +6932,11 @@ function ciRenderSetup(box){
     + (f.cfg || f.q || f.company || f.state || f.freq || f.status ? '<button type="button" class="btn small" id="cisClear">Clear filters</button>' : '') + '</div></div>';
   const rows = shown.map(c=> '<tr><td><b>' + pmEsc(c.depot_name) + '</b>' + (c.city || c.state ? '<div class="pm-sub">' + pmEsc([c.city, c.state].filter(Boolean).join(', ')) + '</div>' : '') + (c.project_name ? '<div>' + pmEsc(c.project_name) + '</div>' : '') + '<div class="pm-sub">' + pmEsc(c.contract_ref || '') + '</div>' + (c.company_name ? '<div class="pm-sub">' + pmEsc(c.company_name) + '</div>' : '') + '</td><td>' + pmEsc(c.customer_name || '—') + '<div class="pm-sub">' + pmEsc(c.customer_gstin || '') + '</div></td><td>' + pmEsc(c.bus_type || '—') + '</td><td>' + (ciIsFortnightly(c) ? 'Fortnightly' : 'Monthly') + '</td>'
     + '<td style="text-align:right;">' + (c.rate_per_km != null ? vbRs(c.rate_per_km) : '—') + '</td>'
-    + CI_LEVELS.map(l=> '<td>' + (c[l.field] ? pmEsc(pmWho(c[l.field])) : '<span class="pm-chip bad">not chosen</span>') + '</td>').join('')
+    + CI_LEVELS.map(l=> '<td>' + (c[l.field] ? pmEsc(pmWho(c[l.field])) : '<span class="pm-chip bad">not chosen</span>') + (c[l.key + '_due_days'] != null ? '<div class="pm-sub">due +' + ciDays(Number(c[l.key + '_due_days'])) + '</div>' : '') + '</td>').join('')
     + '<td>' + (c.status === 'active' ? '<span class="badge ontrack">Active</span>' : '<span class="badge closed">Closed</span>') + '</td><td><button type="button" class="btn small" data-ci-editc="' + c.id + '">Edit</button></td></tr>').join('');
-  box.innerHTML = '<div style="margin-bottom:10px;"><button type="button" class="btn small primary" data-ci-addc>+ Add a depot / customer</button></div>'
+  ciSetupShown = shown.map(c=> c.id);
+  box.innerHTML = '<div style="margin-bottom:10px; display:flex; gap:8px; flex-wrap:wrap;"><button type="button" class="btn small primary" data-ci-addc>+ Add a depot / customer</button>'
+    + (shown.length ? '<button type="button" class="btn small" data-ci-bulkdue>⏱ Set due days for ' + (shown.length === ciContracts.length ? 'all ' : 'the ') + shown.length + ' listed</button>' : '') + '</div>'
     + (ciContracts.length ? toolbar + '<div class="panel"><div class="panel-title">Customer set-ups <span class="count">' + (shown.length === ciContracts.length ? ciContracts.length : shown.length + ' of ' + ciContracts.length) + '</span></div>' : '')
     + (rows ? '<div class="table-wrap"><table><thead><tr><th>Depot</th><th>Customer (Authority)</th><th>Bus type</th><th>Billing</th><th style="text-align:right;">Rate / KM</th>' + CI_LEVELS.map(l=> '<th>' + l.short + '<div class="pm-sub" style="text-transform:none; letter-spacing:0;">' + l.label + '</div></th>').join('') + '<th>Status</th><th></th></tr></thead><tbody>' + rows + '</tbody></table></div>'
       : '<div class="empty-state">' + (ciContracts.length ? 'No depot matches these filters.' : 'No depot has been set up for customer invoices yet.') + '</div>')
@@ -6772,7 +6996,9 @@ function ciOpenSetup(id){
     + '<div class="field"><label>Ends <span style="text-transform:none; letter-spacing:0;">(optional)</span></label><input type="date" id="cic-end" value="' + (c && c.end_date || '') + '"></div></div>'
     + (c ? '<div class="field"><label>Status</label><select id="cic-status"><option value="active"' + (c.status === 'active' ? ' selected' : '') + '>Active</option><option value="closed"' + (c.status === 'closed' ? ' selected' : '') + '>Closed (no new invoices)</option></select></div>' : '')
     + '<div class="panel" style="margin:10px 0;"><div class="panel-title">The five levels <span class="count">who does what at this depot</span></div>'
-    + CI_LEVELS.map(l=> '<div class="field"><label>' + l.short + ' · ' + l.label + ' <span style="text-transform:none; letter-spacing:0;">(' + l.hint + ')</span></label><select id="cic-' + l.key + '">' + opts(c && c[l.field]) + '</select></div>').join('') + '</div>';
+    + '<div class="pm-sub" style="margin-bottom:8px;">' + CI_DUE_HELP + '</div>'
+    + CI_LEVELS.map(l=> '<div style="display:flex; gap:10px; align-items:flex-end;"><div class="field" style="flex:1; min-width:0;"><label>' + l.short + ' · ' + l.label + ' <span style="text-transform:none; letter-spacing:0;">(' + l.hint + ')</span></label><select id="cic-' + l.key + '">' + opts(c && c[l.field]) + '</select></div>'
+      + '<div class="field" style="width:110px; flex:none;"><label>Due days</label>' + ciDaysInput('cic-' + l.key + '-due', c && c[l.key + '_due_days']) + '</div></div>').join('') + '</div>';
   document.getElementById('cic-addcompany').onclick = ()=> openNewCompanyModal('cic');
   document.getElementById('ciContractSaveBtn').textContent = c ? 'Save changes' : 'Add the depot';
   document.getElementById('ciContractOverlay').style.display = 'flex';
@@ -6780,19 +7006,25 @@ function ciOpenSetup(id){
 async function ciSaveSetup(){
   const x = ciSetup; if(!x) return;
   if(x.viewer) return ciSaveAccess();
+  if(x.bulkDue) return ciSaveBulkDue();
   const val = id=> { const el = document.getElementById(id); return el ? el.value : ''; };
   const btn = document.getElementById('ciContractSaveBtn'); btn.disabled = true;
   try{
+    const days = CI_LEVELS.map(l=> ciReadDays('cic-' + l.key + '-due'));          // checked before anything is saved
+    const old = x.id ? ciContract(x.id) : null, hadDays = !!old && CI_LEVELS.some(l=> old[l.key + '_due_days'] != null);
     const busType = val('cic-bustype').trim(), fortnightly = val('cic-frequency') === 'fortnightly';
     const coSel = document.getElementById('cic-company'), company = coSel && coSel.value ? coSel.options[coSel.selectedIndex].text : '', project = val('cic-project').trim(), city = val('cic-city').trim(), state = val('cic-state');
-    const { error } = await db.rpc('ci_save_contract', Object.assign({ p_id:x.id, p_depot:val('cic-depot'), p_customer:val('cic-customer'), p_gstin:val('cic-gstin') || null, p_ref:val('cic-ref') || null,
+    const { data:savedId, error } = await db.rpc('ci_save_contract', Object.assign({ p_id:x.id, p_depot:val('cic-depot'), p_customer:val('cic-customer'), p_gstin:val('cic-gstin') || null, p_ref:val('cic-ref') || null,
       p_rate:val('cic-rate') === '' ? null : vbVal(val('cic-rate')), p_gst:vbVal(val('cic-gst')), p_start:val('cic-start') || null, p_end:val('cic-end') || null, p_status:val('cic-status') || null,
       p_l1:val('cic-l1') || null, p_l2:val('cic-l2') || null, p_l3:val('cic-l3') || null, p_l4:val('cic-l4') || null, p_l5:val('cic-l5') || null }, busType ? { p_bus_type:busType } : {}, fortnightly ? { p_frequency:'fortnightly' } : {}, company ? { p_company:company } : {}, project ? { p_project:project } : {}, city ? { p_city:city } : {}, state ? { p_state:state } : {}));
     if(error && !val('cic-customer').trim() && /Enter the customer/.test(error.message || '')) throw new Error('To save without a customer name, first run supabase-customer-invoices-frequency.sql in the Supabase SQL Editor.');
     if(error) throw ((busType || fortnightly || company || project || city || state) && /ci_save_contract/.test(error.message || '') ? new Error('To save the company, project, city, state, bus type or fortnightly billing, first run supabase-customer-invoices-frequency.sql in the Supabase SQL Editor.') : error);
+    const isNew = !x.id;
+    if(isNew) x.id = savedId;          // if the next step fails, saving again updates this depot instead of adding another
+    if(days.some(d=> d != null) || hadDays) await ciSendDueDays([x.id], days, false);
     document.getElementById('ciContractOverlay').style.display = 'none';
     await ciLoad(); ciRender(); taApplySubnav();
-    showBanner('globalBanner', x.id ? 'Customer set-up saved.' : 'Depot added. Start the month to begin the first invoice cycle.', 'success');
+    showBanner('globalBanner', !isNew ? 'Customer set-up saved.' : 'Depot added. Start the month to begin the first invoice cycle.', 'success');
   }catch(err){ showBanner('ciContractBanner', err.message, 'error'); }
   finally{ btn.disabled = false; }
 }
@@ -6992,7 +7224,7 @@ function ciStepperHtml(i){
     const isDone = k < done, isNow = k === at;
     return '<span class="vb-step' + (isDone ? ' done' : '') + (isNow ? ' now' : '') + '">' + (isDone ? '✓ ' : '') + l.short + ' · ' + l.label + (isDone && when[k] ? ' <span class="pm-sub">' + pmEsc(fmtDate(when[k])) + (by[k] ? ' · ' + pmEsc(pmWho(by[k])) : '') + '</span>' : '') + '</span>';
   }).join('<span class="vb-arrow">›</span>') + (i.status === 'closed' ? '<span class="vb-arrow">›</span><span class="vb-step done">✓ Closed</span>' : i.status === 'cancelled' ? '<span class="vb-arrow">›</span><span class="vb-step bad">✕ Cancelled</span>' : '') + '</div>'
-    + (CI_LEVELS[at] ? '<div class="pm-meta" style="margin-top:8px;">Now with: <b>' + CI_LEVELS[at].short + ' — ' + CI_LEVELS[at].label + '</b> — ' + (c[CI_LEVELS[at].field] ? pmEsc(pmWho(c[CI_LEVELS[at].field])) : '<i>nobody chosen (an admin can act)</i>') + (ciNeedsMe(i) ? ' <span class="pm-chip warn">you</span>' : '') + '</div>' : '');
+    + (CI_LEVELS[at] ? '<div class="pm-meta" style="margin-top:8px;">Now with: <b>' + CI_LEVELS[at].short + ' — ' + CI_LEVELS[at].label + '</b> — ' + (c[CI_LEVELS[at].field] ? pmEsc(pmWho(c[CI_LEVELS[at].field])) : '<i>nobody chosen (an admin can act)</i>') + (ciNeedsMe(i) ? ' <span class="pm-chip warn">you</span>' : '') + '</div>' : '') + ciTimelineHtml(i);
 }
 const ciCard = (title, state, inner)=> '<div class="panel" style="margin-top:12px;' + (state === 'now' ? ' border-color:var(--accent);' : '') + '"><div class="panel-title">' + title + (state === 'done' ? ' <span class="pm-chip ok">✓ done</span>' : state === 'now' ? ' <span class="pm-chip warn">now</span>' : '') + '</div>' + inner + '</div>';
 const ciRo = (l, v)=> '<div class="pm-info-row"><span>' + l + '</span><span>' + v + '</span></div>';
@@ -7210,6 +7442,7 @@ function attachCustomerInvEvents(){
     const k = e.target.closest('[data-ci-kpi]'); if(k){ ciFilter.kpi = ciFilter.kpi === k.dataset.ciKpi ? '' : k.dataset.ciKpi; ciRender(); return; }
     if(e.target.closest('#cifClear')){ ciFilter = { kpi:'', contract:'', status:'', month:'', q:'' }; ciRender(); return; }
     if(e.target.closest('[data-ci-addc]')){ ciOpenSetup(null); return; }
+    if(e.target.closest('[data-ci-bulkdue]')){ ciOpenBulkDue(); return; }
     const acc = e.target.closest('[data-ci-access]'); if(acc){ ciOpenAccess(acc.dataset.ciAccess); return; }
     const cfg = e.target.closest('[data-ci-cfg]'); if(cfg){ ciCfgFilter.cfg = ciCfgFilter.cfg === cfg.dataset.ciCfg ? '' : cfg.dataset.ciCfg; ciRender(); return; }
     if(e.target.closest('#cisClear')){ ciCfgFilter = { cfg:'', q:'', company:'', state:'', freq:'', status:'' }; ciRender(); return; }
@@ -9720,7 +9953,7 @@ function homeCollect(){
   if(homeCan('tendersView') && rawTenders.length){
     const canFloat = !!(myProfile.is_admin || myProfile.can_float_tenders);
     const isOwnerT = t=> t.created_by === me;
-    const isRevT = t=> t.approver_1_id === me || t.approver_2_id === me;
+    const isRevT = t=> t.approver_1_id === me || t.approver_2_id === me || t.approver_3_id === me;
     const scope = rawTenders.filter(t=> role === 'owner' ? isOwnerT(t) : role === 'reviewer' ? (isRevT(t) || canFloat) : true);
     const wfs = rawTenders.map(t=> ({ t, wf:tenderWorkflowStatusLabel(t) }));
     const revMoves = wfs.filter(x=> x.wf.text === 'Float Requested' || x.wf.text === 'Pending' || x.wf.text === 'Pending for Review');
@@ -9772,7 +10005,7 @@ function homeCollect(){
     card.projects = { active:live.length, mineOpen, mineOver, awaiting, delayed };
   }
   // ---- vendor bills (company side) ----
-  if(vbAvailable && !vbIsVendor() && vbContracts.length && (homeCan('billsView') || vbStaffHasRole())){
+  if(vbAvailable && !vbIsVendor() && vbContracts.length && (vbAccessReady ? vbStaffDash() : (homeCan('billsView') || vbStaffHasRole()))){
     const today = vbToday();
     const live = vbBills.filter(b=> b.status !== 'draft');
     const mine = live.filter(vbNeedsMe);
@@ -12512,12 +12745,20 @@ function awardedVendorNameFor(t){
 // Same "is it actually this viewer's move right now" check tenderWorkflowStatusLabel
 // uses for the 'Pending' badge (not 'Pending for Review', which is the
 // proposer's own re-affirmation waiting on the OTHER approver).
+// the slot (1, 2 or 3) at which this person acts now; with nothing pending, the slot he holds among Approver 1 / 2
+function tenderMySlot(t, pending){
+  const me = myProfile && myProfile.id;
+  if(!t || !me) return null;
+  const ids = [t.approver_1_id, t.approver_2_id, t.approver_3_id];
+  if(pending != null && ids[pending - 1] === me) return pending;
+  return ids[0] === me ? 1 : (ids[1] === me ? 2 : (ids[2] === me ? 3 : null));
+}
 function isPendingMyApproval(t){
   if(!myProfile) return false;
   const internal = t.vendor_tender_internal;
   if(!internal || !internal.proposed_award_quote_id || internal.pending_approver == null) return false;
-  const mySlot = t.approver_1_id === myProfile.id ? 1 : (t.approver_2_id === myProfile.id ? 2 : null);
-  return mySlot != null && internal.pending_approver === mySlot && internal.proposed_award_by !== myProfile.id;
+  const mySlot = tenderMySlot(t, internal.pending_approver);
+  return mySlot != null && internal.pending_approver === mySlot && (mySlot === 3 || internal.proposed_award_by !== myProfile.id);
 }
 
 function getFilteredTenders(){
@@ -12633,11 +12874,12 @@ function tenderWorkflowStatusLabel(t){
   }
   const approver1Name = (t.approver_1_id && profileById[t.approver_1_id]) ? profileById[t.approver_1_id].display_name : 'Approver 1';
   const approver2Name = (t.approver_2_id && profileById[t.approver_2_id]) ? profileById[t.approver_2_id].display_name : 'Approver 2';
-  const pendingName = internal.pending_approver === 1 ? approver1Name : approver2Name;
+  const approver3Name = (t.approver_3_id && profileById[t.approver_3_id]) ? profileById[t.approver_3_id].display_name : 'Approver 3';
+  const pendingName = internal.pending_approver === 1 ? approver1Name : (internal.pending_approver === 2 ? approver2Name : approver3Name);
   const myId = myProfile && myProfile.id;
-  const mySlot = t.approver_1_id === myId ? 1 : (t.approver_2_id === myId ? 2 : null);
+  const mySlot = tenderMySlot(t, internal.pending_approver);
   if(mySlot != null && internal.pending_approver === mySlot){
-    const iAmProposer = internal.proposed_award_by === myId;
+    const iAmProposer = mySlot !== 3 && internal.proposed_award_by === myId;
     return iAmProposer ? { text:'Pending for Review', cls:'pending_modification' } : { text:'Pending', cls:'duesoon' };
   }
   return { text: 'Pending at ' + pendingName, cls: 'closed' };
@@ -12942,14 +13184,16 @@ const TENDER_EVENT_LABELS = {
   revision_requested: 'Revision requested',
   awarded: 'Award proposed',
   sent_back: 'Sent back for review',
-  finalized: 'Award finalized'
+  finalized: 'Award finalized',
+  confirmed: 'Agreed — sent to Approver 3'
 };
 const TENDER_EVENT_BADGE_CLASS = {
   bid_submitted: 'submitted',
   revision_requested: 'pending_modification',
   awarded: 'open',
   sent_back: 'pending_modification',
-  finalized: 'submitted'
+  finalized: 'submitted',
+  confirmed: 'open'
 };
 
 async function openTenderEventHistoryModal(tenderId){
@@ -13098,6 +13342,7 @@ function renderMasterFrozenView(tender){
     : '—';
   const approver1 = tender.approver_1_id && profileById[tender.approver_1_id] ? profileById[tender.approver_1_id].display_name : '—';
   const approver2 = tender.approver_2_id && profileById[tender.approver_2_id] ? profileById[tender.approver_2_id].display_name : '—';
+  const approver3 = tender.approver_3_id && profileById[tender.approver_3_id] ? profileById[tender.approver_3_id].display_name : '—';
   const benchmark = currentTenderInternal && currentTenderInternal.benchmark_cost;
   const wf = tenderWorkflowStatusLabel(tender);
 
@@ -13127,7 +13372,8 @@ function renderMasterFrozenView(tender){
     fullRow('Terms', tender.terms),
     fullRow('Benchmark Cost (internal)', (benchmark != null && benchmark !== '') ? fmtMoney(benchmark) : '—'),
     shortRow('Approver 1', approver1),
-    shortRow('Approver 2', approver2)
+    shortRow('Approver 2', approver2),
+    shortRow('Approver 3', approver3)
   ].join('');
 }
 
@@ -13138,7 +13384,7 @@ function applyTenderEditLock(tender){
   document.getElementById('tdMasterEditViewBottom').style.display = locked ? 'none' : 'block';
   document.getElementById('tdMasterFrozenViewBottom').style.display = locked ? 'grid' : 'none';
   if(locked) renderMasterFrozenView(tender);
-  const masterFieldIds = ['td-t-location','td-t-subject','td-t-project','td-t-billing-type','td-t-background','td-t-availability','td-t-depot-count','td-t-scope','td-t-terms','td-t-operator-agreement','td-t-benchmark','td-t-budget-manpower-gst','td-t-budget-manpower-gst-rate','td-t-closure-date','td-t-approver1','td-t-approver2'];
+  const masterFieldIds = ['td-t-location','td-t-subject','td-t-project','td-t-billing-type','td-t-background','td-t-availability','td-t-depot-count','td-t-scope','td-t-terms','td-t-operator-agreement','td-t-benchmark','td-t-budget-manpower-gst','td-t-budget-manpower-gst-rate','td-t-closure-date','td-t-approver1','td-t-approver2','td-t-approver3'];
   masterFieldIds.forEach(id=>{
     const el = document.getElementById(id);
     if(!el) return;
@@ -13167,13 +13413,15 @@ function applyTenderEditLock(tender){
 function populateTenderApproverSelects(){
   const staff = profiles.filter(p=> !p.is_vendor).slice().sort((a,b)=> a.display_name.localeCompare(b.display_name));
   const opts = staff.map(p=> `<option value="${p.id}">${p.display_name}</option>`).join('');
-  ['nt-t-approver1','nt-t-approver2','td-t-approver1','td-t-approver2'].forEach(id=>{
+  ['nt-t-approver1','nt-t-approver2','nt-t-approver3','td-t-approver1','td-t-approver2','td-t-approver3'].forEach(id=>{
     document.getElementById(id).innerHTML = opts;
   });
   const kanchan = staff.find(p=> p.email === 'kanchan.kalra@jbmgroup.com');
   const nitin = staff.find(p=> p.email === 'nitin.agarwal@jbmgroup.com');
   if(kanchan) document.getElementById('nt-t-approver1').value = kanchan.id;
   if(nitin) document.getElementById('nt-t-approver2').value = nitin.id;
+  const girish = staff.find(p=> String(p.email || '').toLowerCase() === 'girish.goyal@jbmgroup.com');
+  if(girish) document.getElementById('nt-t-approver3').value = girish.id;
 }
 
 function openNewTenderModal(){
@@ -13215,6 +13463,7 @@ async function handleNewTenderSubmit(e){
       target_closure_date: document.getElementById('nt-t-closure-date').value || null,
       approver_1_id: document.getElementById('nt-t-approver1').value || null,
       approver_2_id: document.getElementById('nt-t-approver2').value || null,
+      approver_3_id: document.getElementById('nt-t-approver3').value || null,
       created_by: currentUser.id
     };
     const dcNew = document.getElementById('nt-t-depot-count').value;
@@ -13275,6 +13524,7 @@ async function cloneTender(sourceTenderId){
       operator_agreement_url: fullTender.operator_agreement_url,
       approver_1_id: fullTender.approver_1_id,
       approver_2_id: fullTender.approver_2_id,
+      approver_3_id: fullTender.approver_3_id || null,
       created_by: currentUser.id
     };
     const { data: newTender, error: ntErr } = await db.from('vendor_tenders').insert(newTenderPayload).select().single();
@@ -13402,6 +13652,7 @@ async function openTenderDetail(id){
     populateTenderApproverSelects();
     document.getElementById('td-t-approver1').value = tender.approver_1_id || '';
     document.getElementById('td-t-approver2').value = tender.approver_2_id || '';
+    document.getElementById('td-t-approver3').value = tender.approver_3_id || '';
 
     renderSubmitForFloatBox(tender);
     renderFloatBox(tender);
@@ -13470,7 +13721,8 @@ async function saveTenderDetail(){
       operator_agreement_url: document.getElementById('td-t-operator-agreement').value.trim() || null,
       target_closure_date: document.getElementById('td-t-closure-date').value || null,
       approver_1_id: document.getElementById('td-t-approver1').value || null,
-      approver_2_id: document.getElementById('td-t-approver2').value || null
+      approver_2_id: document.getElementById('td-t-approver2').value || null,
+      approver_3_id: document.getElementById('td-t-approver3').value || null
     };
     const dcEdit = document.getElementById('td-t-depot-count').value;
     if(dcEdit || (currentTenderData && currentTenderData.depot_count != null)) payload.depot_count = dcEdit ? Math.max(1, Math.round(Number(dcEdit))) : null;          // needs supabase-tender-depot-count.sql
@@ -14058,8 +14310,9 @@ function quoteStatusBadge(v){
 
 function isTenderApprover(tender){
   if(!tender || !myProfile) return false;
-  return tender.approver_1_id === myProfile.id || tender.approver_2_id === myProfile.id;
+  return tender.approver_1_id === myProfile.id || tender.approver_2_id === myProfile.id || tender.approver_3_id === myProfile.id;
 }
+function isTenderFirstLevelApprover(tender){ return !!(tender && myProfile) && (tender.approver_1_id === myProfile.id || tender.approver_2_id === myProfile.id); }
 
 // Nothing proposed yet -- either approver may start it. Once something is
 // proposed, only whichever approver's turn it currently is may act (the
@@ -14067,9 +14320,10 @@ function isTenderApprover(tender){
 // appearing for the approver who'd only get rejected for clicking it).
 function isMyAwardTurn(tender, internal){
   if(!isTenderApprover(tender)) return false;
+  // the Award buttons on the vendor rows are for Approver 1 / 2; Approver 3 only confirms or sends back (in the Comparative)
+  if(!isTenderFirstLevelApprover(tender)) return false;
   if(!internal || !internal.proposed_award_quote_id || internal.pending_approver == null) return true;
-  const mySlot = tender.approver_1_id === myProfile.id ? 1 : 2;
-  return internal.pending_approver === mySlot;
+  return internal.pending_approver === tenderMySlot(tender, internal.pending_approver);
 }
 
 function renderTenderVendorsTable(){
@@ -14079,7 +14333,7 @@ function renderTenderVendorsTable(){
   const costItems = [...currentTenderCostItems].sort((a,b)=> (a.seq_no||0)-(b.seq_no||0));
   const awardedId = tender ? tender.awarded_quote_id : null;
   const canAward = !awardedId && isTenderApprover(tender) && isMyAwardTurn(tender, currentTenderInternal);
-  const canRequestRevision = !awardedId && isTenderApprover(tender);
+  const canRequestRevision = !awardedId && isTenderFirstLevelApprover(tender);
   // A vendor who has only logged in / started a draft and entered no amount is
   // not a bid yet -- hide those rows (same rule the Comparative uses), with a
   // link to reveal them. Anyone who has submitted (or been asked to revise)
@@ -14330,8 +14584,10 @@ function openAwardVendorModal(quoteId, isAgree){
   document.getElementById('av2-comment').value = isAgree ? 'Agreed.' : '';
   document.getElementById('awardVendorModalTitle').textContent = isAgree ? 'Confirm Award' : 'Award';
   document.getElementById('awardVendorHint').innerHTML = isAgree
-    ? `Confirming <b>${vendorName}</b> as the awarded vendor. If the tender's other approver already proposed this, this finalizes it now; if it's your own earlier pick coming back around, it goes to them again for a decision.`
-    : `Awarding to <b>${vendorName}</b>. This goes to the tender's other approver next, who can confirm (finalizing it) or send it back for review -- this vendor stays "under review" until you're both aligned.`;
+    ? (currentTenderInternal && currentTenderInternal.pending_approver === 3
+        ? `Confirming <b>${vendorName}</b> as the awarded vendor. This is the final approval: the award is finalized now.`
+        : `Confirming <b>${vendorName}</b> as the awarded vendor. If the tender's other approver already proposed this, ${currentTenderData && currentTenderData.approver_3_id ? 'it now goes to Approver 3 for the final approval' : 'this finalizes it now'}; if it's your own earlier pick coming back around, it goes to them again for a decision.`)
+    : `Awarding to <b>${vendorName}</b>. This goes to the tender's other approver next, who can confirm or send it back for review${currentTenderData && currentTenderData.approver_3_id ? '; once both agree, Approver 3 gives the final approval' : ''}. This vendor stays "under review" until then.`;
   document.getElementById('awardVendorSendBtn').textContent = isAgree ? 'Confirm Award' : 'Award';
   document.getElementById('awardVendorBanner').style.display = 'none';
   document.getElementById('awardVendorOverlay').style.display = 'flex';
@@ -14357,7 +14613,7 @@ async function handleAwardVendorSubmit(){
     if(error) throw error;
     closeAwardVendorModal();
     await refreshTenderAwardApproval();
-    showBanner('tenderDetailBanner', currentTenderData.awarded_quote_id != null ? 'Award finalized.' : 'Sent to the other approver.', 'success');
+    showBanner('tenderDetailBanner', currentTenderData.awarded_quote_id != null ? 'Award finalized.' : (currentTenderInternal && currentTenderInternal.pending_approver === 3 ? 'Sent to Approver 3 for the final approval.' : 'Sent to the other approver.'), 'success');
   }catch(err){
     console.error(err);
     showBanner('awardVendorBanner', 'Could not save: ' + err.message, 'error');
@@ -14413,16 +14669,18 @@ function renderAwardApprovalBox(){
   const proposer = internal.proposed_award_by ? profileById[internal.proposed_award_by] : null;
   const finalized = t.awarded_quote_id != null;
   const myId = myProfile && myProfile.id;
-  const mySlot = t.approver_1_id === myId ? 1 : (t.approver_2_id === myId ? 2 : null);
+  const approver3 = t.approver_3_id ? profileById[t.approver_3_id] : null;
+  const mySlot = tenderMySlot(t, internal.pending_approver);
   const myTurn = !finalized && mySlot != null && internal.pending_approver === mySlot;
   // If it's my turn but I'M the one who proposed the vendor currently on the
   // table, I'm not "reviewing" someone else's pick -- it's my own earlier
   // proposal bouncing back after the other approver asked for a rethink.
   // "Confirm"/"Request Review" don't make sense from me on my own proposal,
   // so that case gets its own (single) action instead.
-  const myOwnProposalBouncedBack = myTurn && internal.proposed_award_by === myId;
+  const myOwnProposalBouncedBack = myTurn && mySlot !== 3 && internal.proposed_award_by === myId;
   const awaitingName = internal.pending_approver === 1 ? (approver1 ? approver1.display_name : 'Approver 1')
-    : internal.pending_approver === 2 ? (approver2 ? approver2.display_name : 'Approver 2') : null;
+    : internal.pending_approver === 2 ? (approver2 ? approver2.display_name : 'Approver 2')
+    : internal.pending_approver === 3 ? (approver3 ? approver3.display_name : 'Approver 3') : null;
   const otherApproverName = mySlot === 1 ? (approver2 ? approver2.display_name : 'Approver 2') : (approver1 ? approver1.display_name : 'Approver 1');
   const ev = currentTenderLatestAwardEvent;
   const sentBackNote = (!finalized && ev && ev.event_type === 'sent_back')
@@ -14435,7 +14693,7 @@ function renderAwardApprovalBox(){
   } else if(myOwnProposalBouncedBack){
     actionHtml = `<div class="hint" style="font-size:11px; color:var(--faint);">${otherApproverName} sent your proposal back. Use the <b>Award</b> button on a vendor's row below to send it to ${otherApproverName} again (same or a different vendor), or <b>Request Revision</b>.</div>`;
   } else if(myTurn){
-    actionHtml = `<div class="hint" style="font-size:11px; color:var(--faint); margin-bottom:8px;">It's your turn to decide.</div>
+    actionHtml = `<div class="hint" style="font-size:11px; color:var(--faint); margin-bottom:8px;">${mySlot === 3 ? 'Approver 1 and Approver 2 have agreed. Your confirmation finalizes the award.' : "It's your turn to decide."}</div>
       <div style="display:flex; gap:8px;">
         <button type="button" class="btn primary" id="tdAgreeAwardBtn" style="flex:1; justify-content:center; padding:11px;">Confirm This Award</button>
         <button type="button" class="btn" id="tdRequestAwardReviewBtn" style="flex:1; justify-content:center; padding:11px;">Request Review</button>
@@ -14453,6 +14711,7 @@ function renderAwardApprovalBox(){
         <div class="field"><label>Approver 1</label><div class="readonly-value">${approver1 ? approver1.display_name : '—'}</div></div>
         <div class="field"><label>Approver 2</label><div class="readonly-value">${approver2 ? approver2.display_name : '—'}</div></div>
       </div>
+      ${t.approver_3_id ? `<div class="field"><label>Approver 3 (final)</label><div class="readonly-value">${approver3 ? approver3.display_name : '—'}</div></div>` : ''}
       ${actionHtml}
     </div>
   `;
@@ -15454,6 +15713,7 @@ function buildTenderPrintDocument(){
   const companyName = (rawCompanies.find(c=> String(c.id)===String(t.company_id))||{}).name || '—';
   const approver1 = t.approver_1_id && profileById[t.approver_1_id] ? profileById[t.approver_1_id].display_name : '—';
   const approver2 = t.approver_2_id && profileById[t.approver_2_id] ? profileById[t.approver_2_id].display_name : '—';
+  const approver3 = t.approver_3_id && profileById[t.approver_3_id] ? profileById[t.approver_3_id].display_name : '—';
   const busMixText = (t.bus_mix||[]).length
     ? t.bus_mix.map(r=> `${r.model||''} — ${r.bus_count||0} buses, ${fmtNum(r.assured_km_per_month)} km/yr`).join('<br>')
     : '—';
@@ -15486,6 +15746,7 @@ function buildTenderPrintDocument(){
         ${row('Status', wf.text)}
         ${row('Approver 1', approver1)}
         ${row('Approver 2', approver2)}
+        ${row('Approver 3', approver3)}
         ${row('Benchmark Cost (internal)', (benchmark!=null && benchmark!=='') ? fmtMoney(benchmark) : '—')}
         ${row('Awarded To', awardedVendorNameFor(t) || '—')}
         ${rowFull('Bus Requirement', busMixText)}
@@ -16359,7 +16620,7 @@ function switchView(viewId){
   document.querySelectorAll('.nav-link').forEach(n=> n.classList.toggle('active', n.dataset.view===viewId || (viewId === 'timeAnalysisView' && n.dataset.view === 'dashboardView')));
   document.querySelectorAll('[data-task-sub]').forEach(b=> b.classList.toggle('active', b.dataset.taskSub === viewId));
   if(viewId === 'homeView') renderHome();
-  if(viewId === 'billsView'){ vbRenderStaff(); vbLoad().then(vbRenderStaff).catch(()=>{}); }
+  if(viewId === 'billsView') vbOpenView();
   if(viewId === 'customerInvView'){ ciRender(); ciLoad().then(ciRender).catch(()=>{}); }
   if(viewId === 'insuranceMgmtView') imStart();
   if(viewId === 'timeAnalysisView') renderTimeAnalysis();
@@ -16378,7 +16639,7 @@ function taApplySubnav(){
   const nb = document.getElementById('newTaskBtn'); if(nb) nb.style.display = canNew ? '' : 'none';
   const nav = document.getElementById('taskMenuWrap'); if(nav) nav.style.display = (canDash || canTime) ? '' : 'none';
   const ciNav = document.getElementById('navCI'); if(ciNav) ciNav.style.display = (!vbIsVendor() && (userCanSeeTab(myProfile, 'customerInvView') || ciHasRole())) ? '' : 'none';
-  const vbNav = document.getElementById('navBills'); if(vbNav) vbNav.style.display = (!vbIsVendor() && (userCanSeeTab(myProfile, 'billsView') || vbStaffHasRole())) ? '' : 'none';
+  const vbNav = document.getElementById('navBills'); if(vbNav) vbNav.style.display = (!vbIsVendor() && (userCanSeeTab(myProfile, 'billsView') || vbStaffHasRole() || vbIsBidderHere() || vbMyViewGrant())) ? '' : 'none';
 }
 
 async function onSignedIn(){
@@ -16470,6 +16731,7 @@ async function onSignedIn(){
     forcePwChange = !!(data && data.must_change_password);
   }catch(e){ forcePwChange = false; }
   if(forcePwChange) switchView('passwordView');
+  else await vbApplyAccess();          // a login limited to bill submission goes straight to it
 }
 
 function vaApplyNav(){
@@ -16596,6 +16858,9 @@ function attachViewAsEvents(){
 }
 
 function onSignedOut(){
+  vbActAsVendor = false; vbAccess = []; vbAccessReady = false;
+  const vpBack = document.getElementById('vpBackBtn'); if(vpBack) vpBack.style.display = 'none';
+  const vpTen = document.getElementById('vpTabTenders'); if(vpTen) vpTen.style.display = '';
   // Modal overlays are fixed-position siblings of appScreen, not children of it --
   // hiding appScreen alone leaves any open modal visibly covering the login screen,
   // making a silent sign-out (e.g. a failed background token refresh) look like
