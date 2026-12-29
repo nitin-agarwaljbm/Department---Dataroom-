@@ -1754,7 +1754,7 @@ th.ts-h:hover{ color:var(--accent); }
     </div>
     <div id="vbNewBillBanner" class="banner"></div>
     <div class="field"><label id="vbNewBillText">Which month is this bill for?</label><select id="vbNewBillSelect"></select></div>
-    <div class="pm-sub" id="vbNewBillNote" style="display:none; margin-bottom:12px;">Only months you billed with “Management fee bill will be submitted separately” are listed, and only until their management fee bill has been raised. It carries the final KM and its own invoice; the manpower lines are already on the monthly bill.</div>
+    <div class="pm-sub" id="vbNewBillNote" style="display:none; margin-bottom:12px;">Only months you billed with “Management fee bill will be submitted separately” are listed, and only until their management fee bill has been raised. It carries only the management fee (with the final KM where the fee is per KM) and its own invoice; the manpower lines are already on the monthly bill.</div>
     <button class="btn primary" id="vbNewBillCreateBtn" style="width:100%; justify-content:center; padding:11px;">Start the bill</button>
   </div>
 </div>
@@ -3988,6 +3988,27 @@ function vbFeePending(m){
   const f = vbFeeOf(m);
   return !f || f.status === 'draft';
 }
+// a management fee that is a fixed line (Charging AMC and the like), not a fee per KM: it too can be billed separately (supabase-vendor-bills-amc-fee.sql)
+function vbIsFeeLine(l){ return !!l && /management[^a-z]*(fee|charge)/i.test(String(l.description || '')) && !/^(mf_|km_)/.test(l.line_key || ''); }
+function vbLineSplit(c, items){ return !!c && c.billing_mode === 'management' && !vbHasFee(c) && (vbSplitIds.has(c.id) || (items || []).some(vbIsFeeLine) || /charg/i.test(c.expense_head || '')); }
+// on these fixed-fee contracts either bill can go first
+let vbSplitIds = new Set();
+function vbLiveFee(contractId, month){ return vbBills.find(x=> x.contract_id === contractId && vbIsFee(x) && x.status !== 'rejected' && String(x.period_month).slice(0, 7) === String(month).slice(0, 7)) || null; }
+// the months a management fee bill can be started for, when the fee bill does not have to wait for the manpower bill
+function vbFeeMonths(c){
+  const out = [], now = new Date();
+  for(let i = 0; i < 24; i++){
+    const iso = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - i, 1)).toISOString().slice(0, 10);
+    if(iso < c.start_date.slice(0, 7) + '-01') break;
+    if(c.end_date && iso > c.end_date.slice(0, 7) + '-01') continue;
+    if(vbLiveFee(c.id, iso)) continue;
+    const m = vbBills.find(b=> b.contract_id === c.id && !vbIsFee(b) && b.status !== 'rejected' && String(b.period_month).slice(0, 7) === iso.slice(0, 7));
+    if(m && !m.mgmt_fee_separate && m.status !== 'draft') continue;          // the fee is on that bill
+    out.push({ iso, label:vbMonth(iso) + (m ? (m.status === 'draft' && !m.mgmt_fee_separate ? ' — the fee will be taken off the draft ' + m.bill_no : ' — manpower bill ' + m.bill_no) : ' — manpower bill not raised yet') });
+  }
+  return out;
+}
+function vbCanRaiseFee(c, mine){ return vbSplitIds.has(c.id) ? vbFeeMonths(c).length > 0 : mine.some(b=> vbFeePending(b) && !vbFeeOf(b)); }
 function vbFeeDays(iso){ const d = new Date(String(iso).slice(0, 7) + '-01T00:00:00Z'); return Math.floor((Date.now() - Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1)) / 86400000); }       // days since the month ended
 function vbKindChip(b){ return vbIsFee(b) ? '<span class="pm-chip warn">Management fee bill</span>' : '<span class="pm-chip">Monthly bill</span>'; }
 function vbFeePendChip(m){
@@ -3998,7 +4019,7 @@ function vbFeePendChip(m){
 }
 // under the bill number in the lists: what kind of bill it is and the bill it goes with
 function vbKindLine(b){
-  if(vbIsFee(b)){ const p = vbParentOf(b); return '<div style="margin-top:3px;">' + vbKindChip(b) + (p ? ' <span class="pm-sub">· monthly bill ' + pmEsc(p.bill_no) + '</span>' : '') + '</div>'; }
+  if(vbIsFee(b)){ const p = vbParentOf(b); return '<div style="margin-top:3px;">' + vbKindChip(b) + (p ? ' <span class="pm-sub">· monthly bill ' + pmEsc(p.bill_no) + '</span>' : ' <span class="pm-sub">· manpower bill not raised yet</span>') + '</div>'; }
   if(b.mgmt_fee_separate && b.status !== 'draft'){ const f = vbFeeOf(b); return '<div style="margin-top:3px;">' + vbKindChip(b) + (f && f.status !== 'draft' ? ' <span class="pm-sub">· fee bill ' + pmEsc(f.bill_no) + '</span>' : vbFeePendChip(b)) + '</div>'; }
   return '';
 }
@@ -4017,17 +4038,18 @@ function vbRelatedHtml(b){
   else if(b.mgmt_fee_separate && b.status !== 'draft'){ mon = b; fee = vbFeeOf(b); }
   else return '';
   const vendor = vbIsVendor(), tot = x=> Number(x.claimed_taxable) + Number(x.claimed_gst);
+  const perKm = vbHasFee(vbContract(b.contract_id)), feeText = perKm ? 'Management fee on the final KM' : 'Management fee';
   const link = x=> x.id === b.id ? pmEsc(x.bill_no) + ' <span class="pm-sub">(this bill)</span>' : '<a href="#" data-vb-goto="' + x.id + '" style="color:var(--accent); text-decoration:underline; font-weight:600;">' + pmEsc(x.bill_no) + '</a>';
   if(vbIsFee(b)){
     return '<div class="banner" style="display:block; margin-top:10px;"><b>Management fee bill for ' + vbMonth(b.period_month) + '.</b> '
-      + (mon ? 'Manpower and other lines are on the monthly bill ' + link(mon) + ' (' + vbStatusChip(mon) + ' · ' + vbRs(tot(mon)) + '). Month total with this bill <b>' + vbRs(tot(mon) + tot(b)) + '</b>. ' + (vendor ? 'You submitted that bill with the management fee to follow.' : 'The vendor declared 0 KM on the monthly bill.') : 'It goes with the monthly bill of the same month.') + '</div>';
+      + (mon ? 'Manpower and other lines are on the monthly bill ' + link(mon) + ' (' + vbStatusChip(mon) + ' · ' + vbRs(tot(mon)) + '). Month total with this bill <b>' + vbRs(tot(mon) + tot(b)) + '</b>. ' + (!perKm ? '' : vendor ? 'You submitted that bill with the management fee to follow.' : 'The vendor declared 0 KM on the monthly bill.') : perKm ? 'It goes with the monthly bill of the same month.' : 'The manpower bill of this month has not been raised yet; the management fee is left out of it automatically.') + '</div>';
   }
   const row = (x, part)=> '<tr><td style="font-family:\'IBM Plex Mono\',monospace; font-size:12px;">' + link(x) + '</td><td>' + part + '</td><td style="text-align:right;">' + vbRs(tot(x)) + '</td><td>' + vbStatusChip(x) + '</td></tr>';
   return '<div class="panel" style="margin-top:10px; background:var(--panel-2);"><div class="panel-title">' + vbMonth(b.period_month) + ' — related bills</div><div class="table-wrap"><table><thead><tr><th>Bill</th><th>Part of the month</th><th style="text-align:right;">Claimed</th><th>Where it is</th></tr></thead><tbody>'
     + row(mon, 'Manpower and other monthly lines · management fee billed separately')
-    + (fee ? row(fee, 'Management fee on the final KM') : '<tr><td class="pm-sub">—</td><td>Management fee on the final KM</td><td style="text-align:right;">—</td><td>' + (vbFeePendChip(mon) || '<span class="pm-chip">Not raised yet</span>') + '</td></tr>')
+    + (fee ? row(fee, feeText) : '<tr><td class="pm-sub">—</td><td>' + feeText + '</td><td style="text-align:right;">—</td><td>' + (vbFeePendChip(mon) || '<span class="pm-chip">Not raised yet</span>') + '</td></tr>')
     + '</tbody></table></div><div class="pm-sub" style="margin-top:6px;">Each bill is verified, approved and paid on its own. '
-    + (vendor ? 'Raise the management fee bill from My Bills (+ New management fee bill) once the KM are final.' : 'If the fee bill is not raised within ' + VB_FEE_REMIND_DAYS + ' days of the month end, this month is flagged in red in the dashboard and the MIS.') + '</div></div>';
+    + (vendor ? 'Raise the management fee bill from My Bills (+ New management fee bill)' + (perKm ? ' once the KM are final.' : '.') : 'If the fee bill is not raised within ' + VB_FEE_REMIND_DAYS + ' days of the month end, this month is flagged in red in the dashboard and the MIS.') + '</div></div>';
 }
 
 function vbStatusChip(b){
@@ -4093,6 +4115,8 @@ async function vbLoad(){
   if(b.error) throw b.error;
   const ac = await db.from('vb_access').select('*');
   vbAccessReady = !ac.error; vbAccess = ac.error ? [] : (ac.data || []);
+  const sp = await db.rpc('vb_split_contracts');          // before supabase-vendor-bills-amc-fee.sql: none
+  vbSplitIds = new Set(sp.error ? [] : (sp.data || []).map(r=> Number(r && typeof r === 'object' ? r.vb_split_contracts : r)));
   vbContracts = c.data || []; vbBills = b.data || []; vbAvailable = true;
   vbBoardPays = null;
   vbMisData = null;                                                                 // the MIS reloads its extra data (payments, driver lines) after any change
@@ -5728,7 +5752,10 @@ function vbLinesTableHtml(editable, canCertify){
 
   if(vbHasFee(c)) return vbMgmtKmHtml(editable, canCertify, items, deds);
   if(canCertify) return '<div class="pm-section-title">Certify the amounts</div>' + vbCertifyTableHtml(items) + vbCertAndDedHtml(items, deds, canCertify);
-  return (editable ? vbMgmtTable(items, true, false) : vbReadLines(items)) + vbCertAndDedHtml(items, deds, canCertify);
+  const split = !vbIsFee(b) && vbLineSplit(c, items), sep = !!b.mgmt_fee_separate, billed = split ? vbLiveFee(c.id, b.period_month) : null;
+  const tick = split && editable ? '<label style="display:flex; gap:8px; align-items:flex-start; margin:6px 0 10px; padding:8px 10px; border:1px solid var(--border); border-radius:8px; font-size:13px; cursor:pointer; text-transform:none; letter-spacing:0;"><input type="checkbox" id="vb-mgmt-sep"' + (sep ? ' checked' : '') + (billed ? ' disabled' : '') + ' style="width:auto; margin-top:3px;"><span><b>Management fee bill ' + (billed ? 'is already raised: ' + pmEsc(billed.bill_no) : 'will be submitted separately') + '</b><br><span class="pm-sub">' + (billed ? 'The management fee of this month is on that bill, so it is nil here.' : 'Tick this to leave the management fee out of this bill (the line is fixed at nil); the manpower and other lines are billed as usual. You then raise the management fee bill from My Bills.') + '</span></span></label>' : '';
+  const note = split && !editable && sep ? '<div class="banner warn" style="display:block; margin:6px 0 10px;"><b>Management fee bill will be submitted separately</b> by the vendor: the management fee is nil on this bill.</div>' : '';
+  return tick + note + (editable ? vbMgmtTable(items, true, false) : vbReadLines(items)) + vbCertAndDedHtml(items, deds, canCertify);
 }
 function vbMgmtTable(items, editable, canCertify){
   const inp = vbNumInputHtml;
@@ -5740,11 +5767,12 @@ function vbMgmtTable(items, editable, canCertify){
   const rowHtml = items.map(l=> {
     const contractLine = !!l.line_key;
     const changed = l.certified_amount != null && Number(l.certified_amount) !== Number(l.amount);
-    return '<tr class="vb-lrow" data-key="' + pmEsc(l.line_key || '') + '" data-id="' + l.id + '">'
+    const feeLine = editable && vbIsFeeLine(l) && vbCur && !vbIsFee(vbCur.bill) && vbLineSplit(vbCur.contract, items), nil = feeLine && !!vbCur.bill.mgmt_fee_separate, off = nil ? 'disabled' : '';
+    return '<tr class="vb-lrow' + (feeLine ? ' vb-feeline' : '') + '" data-key="' + pmEsc(l.line_key || '') + '" data-id="' + l.id + '">'
       + '<td>' + (contractLine ? pmEsc(l.description) : (editable ? '<select class="vb-xitem" style="width:230px;">' + vbItemOptions(l.master_key || '', taken) + '</select>' + (l.master_key ? '' : '<div class="pm-sub">was typed as: ' + pmEsc(l.description) + ' — pick it from the list</div>') : pmEsc(l.description) + ' <span class="pm-chip warn">extra</span>')) + '</td>'
       + '<td>' + (contractLine || !editable ? pmEsc(l.unit || '') : '<input type="text" class="vb-xunit" value="' + pmEsc(l.unit || '') + '" style="width:70px;">') + '</td>'
-      + '<td style="text-align:' + al + ';">' + (editable ? inp('vb-qty', '', Number(l.qty) ? l.qty : '', 90) : vbNum(l.qty)) + '</td>'
-      + '<td style="text-align:' + al + ';" class="vb-rate" data-rate="' + Number(l.rate) + '">' + (editable ? inp('vb-xrate', '', Number(l.rate) ? l.rate : '', 90) : vbRs(l.rate)) + '</td>'
+      + '<td style="text-align:' + al + ';">' + (editable ? inp('vb-qty', off, !nil && Number(l.qty) ? l.qty : '', 90) : vbNum(l.qty)) + '</td>'
+      + '<td style="text-align:' + al + ';" class="vb-rate" data-rate="' + Number(l.rate) + '">' + (editable ? inp('vb-xrate', off, Number(l.rate) ? l.rate : '', 90) : vbRs(l.rate)) + '</td>'
       + '<td style="text-align:' + al + ';" class="vb-gstc" data-gst="' + Number(l.gst_rate) + '">' + (editable ? inp('vb-xgst', '', l.gst_rate, 60) : vbNum(l.gst_rate)) + '</td>'
       + '<td style="text-align:right;" class="vb-amt-cell">' + vbRs(l.amount) + '</td>'
       + (canCertify && Number(l.amount) < 0 ? '<td style="text-align:right;"><span class="pm-sub">as per contract</span></td><td></td>' : canCertify ? '<td style="text-align:right;">' + inp('vb-cert', 'data-amount="' + Number(l.amount) + '"', l.certified_amount != null ? l.certified_amount : l.amount, 100) + '</td><td><input type="text" class="vb-crem" value="' + pmEsc(l.company_remark || '') + '" placeholder="reason if changed" style="width:170px;"></td>'
@@ -5752,7 +5780,7 @@ function vbMgmtTable(items, editable, canCertify){
       + (editable ? '<td>' + (contractLine ? '' : '<button type="button" class="btn small" data-vb-rmrow>✕</button>') + '</td>' : '') + '</tr>';
   }).join('');
   return '<div class="table-wrap"><table class="vb-table">' + head + '<tbody id="vb-lines-body">' + rowHtml + '</tbody></table></div>'
-    + (editable ? '<div style="margin-top:6px;"><button type="button" class="btn small" data-vb-addrow>+ Add an extra line</button> <span class="hint" style="font-size:11px; color:var(--faint);">Enter the quantity, rate and GST % of each line as you are billing it. Need something else? Add it from the master list (same as in a bid); it is shown to the verifier as "extra".</span></div>' : '');
+    + (editable && !(vbCur && vbIsFee(vbCur.bill)) ? '<div style="margin-top:6px;"><button type="button" class="btn small" data-vb-addrow>+ Add an extra line</button> <span class="hint" style="font-size:11px; color:var(--faint);">Enter the quantity, rate and GST % of each line as you are billing it. Need something else? Add it from the master list (same as in a bid); it is shown to the verifier as "extra".</span></div>' : '');
 }
 // read-only view of a submitted bill (the bidder after submission, and the company once the review is over): the fee / KM lines and the
 // monthly lines in ONE table, like the company's verification window, with the certified quantity / rate / amount and the remarks beside the bill
@@ -5970,7 +5998,7 @@ function vbRenderBill(){
   // ----- page 1: the bill itself -----
   const page1 = '<div id="vbPageDetails" class="vb-page' + (vbPage === 'details' ? ' active' : '') + '">'
     + '<div style="margin-top:4px;">' + invoiceBlock + '</div>'
-    + '<div class="pm-section-title">' + (vbIsFee(b) ? 'Final KM run and management fee' : 'Bill details') + '</div>' + vbLinesTableHtml(editable, canCertify)
+    + '<div class="pm-section-title">' + (vbIsFee(b) ? (vbHasFee(c) ? 'Final KM run and management fee' : 'Management fee') : 'Bill details') + '</div>' + vbLinesTableHtml(editable, canCertify)
     + '<div class="pm-section-title">Amounts</div><div id="vb-amounts">' + vbAmountsHtml(b, showCert) + '</div>'
     + (editable ? '<div class="field"><label>Remarks to the company <span style="text-transform:none; letter-spacing:0;">(optional)</span></label><textarea id="vb-vremarks">' + pmEsc(b.vendor_remarks || '') + '</textarea></div>' : (b.vendor_remarks ? '<div class="pm-meta"><b>Vendor remarks:</b> ' + pmEsc(b.vendor_remarks) + '</div>' : ''))
     + '<div style="margin-top:14px; display:flex; gap:8px; flex-wrap:wrap;"><button type="button" class="btn primary" data-vb-page="attach">Next: attachments, messages &amp; actions →</button>'
@@ -6209,7 +6237,7 @@ async function vbAct(act){
       vbRequireDocs();
       await vbSaveVendorEdits();
       const { error } = await db.rpc('vb_submit_bill', { p_bill_id:b.id }); if(error) throw error;
-      done = 'Bill submitted. The company will review it; you can follow its progress here.' + (b.mgmt_fee_separate ? ' The management fee is not on this bill: raise the management fee bill from My Bills once the KM are final.' : '');
+      done = 'Bill submitted. The company will review it; you can follow its progress here.' + (b.mgmt_fee_separate && !vbFeeOf(b) ? ' The management fee is not on this bill: raise the management fee bill from My Bills' + (vbHasFee(c) ? ' once the KM are final.' : '.') : '');
     }
     else if(act === 'reply'){
       if(!msg) throw new Error('Write your response to the query first.');
@@ -6302,7 +6330,9 @@ function vbOpenNewBill(contractId, mode){
   const c = vbContract(contractId); if(!c) return;
   const fee = mode === 'fee';
   const opts = [], labels = {};
-  if(fee){          // months billed with the fee to follow, whose management fee bill has not been raised
+  if(fee && vbSplitIds.has(c.id)){          // fixed fee: any month without a fee bill, before or after the manpower bill
+    vbFeeMonths(c).forEach(x=> { opts.push(x.iso); labels[x.iso] = x.label; });
+  } else if(fee){          // months billed with the fee to follow, whose management fee bill has not been raised
     vbBills.filter(b=> b.contract_id === c.id && !vbIsFee(b) && b.mgmt_fee_separate && b.status !== 'draft' && b.status !== 'rejected' && !vbFeeOf(b))
       .sort((a, b)=> String(b.period_month).localeCompare(String(a.period_month)))
       .forEach(b=> { const iso = String(b.period_month).slice(0, 10); opts.push(iso); labels[iso] = vbMonth(iso) + ' — monthly bill ' + b.bill_no + ' (KM to follow)'; });
@@ -6322,6 +6352,7 @@ function vbOpenNewBill(contractId, mode){
   document.getElementById('vbNewBillTitle').textContent = fee ? 'New management fee bill' : 'New bill';
   document.getElementById('vbNewBillCreateBtn').textContent = fee ? 'Start the management fee bill' : 'Start the bill';
   document.getElementById('vbNewBillNote').style.display = fee ? '' : 'none';
+  document.getElementById('vbNewBillNote').textContent = vbSplitIds.has(c.id) ? 'The management fee bill carries only the management fee and its own invoice. It can be raised before or after the manpower bill of the month; the fee is billed only once.' : 'Only months you billed with “Management fee bill will be submitted separately” are listed, and only until their management fee bill has been raised. It carries the final KM and its own invoice; the manpower lines are already on the monthly bill.';
   document.getElementById('vbNewBillSelect').innerHTML = opts.map(o=> '<option value="' + o + '">' + labels[o] + '</option>').join('');
   document.getElementById('vbNewBillText').textContent = opts.length ? (fee ? 'Which month is the management fee for? (' : 'Which month is this bill for? (') + c.depot_name + ')'
     : (fee ? 'No month is waiting for a management fee bill.' : 'Every month so far already has a bill.');
@@ -6354,7 +6385,7 @@ function vpRenderBills(){
       + '<div class="hm-meta">Billing from ' + fmtDate(c.start_date) + (c.end_date ? ' to ' + fmtDate(c.end_date) : '') + ' · payment within ' + c.credit_days + ' days of approval</div>'
       + (unpaid ? '<div class="hm-meta">Approved and awaiting payment: <b>' + vbRs(unpaid) + '</b></div>' : '') + vbFeeAlertsHtml(mine)
       + '<div style="margin-top:8px; display:flex; gap:8px; flex-wrap:wrap;">' + (c.status === 'active' ? '<button type="button" class="btn primary small" data-vb-new="' + c.id + '">+ New bill</button>'
-        + (mine.some(b=> vbFeePending(b) && !vbFeeOf(b)) ? '<button type="button" class="btn small" style="border-color:var(--accent); color:var(--accent);" data-vb-new="' + c.id + '" data-vb-mode="fee">+ New management fee bill</button>' : '') : '<span class="pm-sub">Contract closed</span>') + '</div></div>';
+        + (vbCanRaiseFee(c, mine) ? '<button type="button" class="btn small" style="border-color:var(--accent); color:var(--accent);" data-vb-new="' + c.id + '" data-vb-mode="fee">+ New management fee bill</button>' : '') : '<span class="pm-sub">Contract closed</span>') + '</div></div>';
   }).join('');
   const bills = vpBills().slice().sort((a, b)=> String(b.period_month).localeCompare(String(a.period_month)) || b.id - a.id);
   const rows = bills.map(b=> {
@@ -6457,7 +6488,7 @@ function attachBillsEvents(){
   });
   overlay.addEventListener('input', (e)=> { if(e.target.classList.contains('vb-n')) vbFormatTyped(e.target); if(e.target.closest('.vb-table')) vbLiveTotals(); if(e.target.classList.contains('vb-cq') || e.target.classList.contains('vb-cr') || e.target.classList.contains('vb-cert') || e.target.classList.contains('vb-ded-amt') || e.target.id === 'vb-tds') vbCertLive(); });
   overlay.addEventListener('change', (e)=> {
-    if(e.target.id === 'vb-mgmt-sep'){ document.querySelectorAll('.vb-km').forEach(i=> { i.disabled = e.target.checked; if(e.target.checked) i.value = '0'; }); vbLiveTotals(); return; }
+    if(e.target.id === 'vb-mgmt-sep'){ document.querySelectorAll('.vb-km').forEach(i=> { i.disabled = e.target.checked; if(e.target.checked) i.value = '0'; }); document.querySelectorAll('.vb-feeline .vb-qty, .vb-feeline .vb-xrate').forEach(i=> { i.disabled = e.target.checked; if(e.target.checked && i.classList.contains('vb-qty')) i.value = ''; }); vbLiveTotals(); return; }
     if(e.target.classList.contains('vb-dcheck') || (e.target.classList.contains('vb-dnote') && e.target.closest('tr').querySelector('.vb-dcheck').checked)){ vbSaveDocCheck(e.target.closest('tr')); return; }
     if(e.target.classList.contains('vb-xitem')){          // default unit from the master item
       const u = e.target.closest('tr').querySelector('.vb-xunit'), opt = e.target.options[e.target.selectedIndex];
