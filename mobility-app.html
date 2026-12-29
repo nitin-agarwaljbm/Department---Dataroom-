@@ -3816,6 +3816,89 @@ function vbRs(n){ return '₹' + Number(n || 0).toLocaleString('en-IN', { minimu
 function vbRate(n){ return '₹' + Number(n || 0).toLocaleString('en-IN', { minimumFractionDigits:2, maximumFractionDigits:2 }); }   // rates are billed to 2 decimals
 // numbers typed into boxes: text boxes that group digits the Indian way while typing (12,00,000), right-aligned
 function vbNumStr(v){ if(v === null || v === undefined || v === '') return ''; const n = Number(String(v).replace(/,/g, '')); return isFinite(n) ? n.toLocaleString('en-IN', { maximumFractionDigits:4 }) : ''; }
+// ---------- Assured / Extra / Short KM typed by the operator (needs supabase-vendor-bills-km-entry.sql) ----------
+let vbKmEntry = false;
+const VB_KM_KEYS = [['assured_km', 'vb-ka', 'Assured KM billed'], ['extra_km', 'vb-ke', 'Extra KM'], ['short_km', 'vb-ks', 'Short KM']];
+function vbKmAuto(km, assured){ return { assured_km:vbRound2(Math.min(km, assured)), extra_km:vbRound2(Math.max(km - assured, 0)), short_km:vbRound2(Math.max(assured - km, 0)) }; }
+function vbKmTyped(entry, key){ return entry && entry[key] !== undefined && entry[key] !== null && entry[key] !== '' ? Number(entry[key]) : null; }
+function vbKmHead(isMgmt){
+  return !vbKmEntry ? '' : VB_KM_KEYS.map(k=> '<th class="r">' + k[2] + (!isMgmt && k[0] === 'short_km' ? '<br><span class="pm-sub">record only</span>' : '') + '</th>').join('');
+}
+// the three cells after "KM run": boxes for the operator (empty = automatic), figures for everyone else
+function vbKmCells(model, entry, km, assured, editable, sep, items){
+  if(!vbKmEntry) return '';
+  const auto = vbKmAuto(km, assured);
+  const lineQty = prefix=> { const l = items.find(x=> x.line_key === prefix + model); return l ? Number(l.qty) : null; };
+  const billed = { assured_km:lineQty('km_up:') != null ? lineQty('km_up:') : lineQty('mf_base:'), extra_km:lineQty('km_over:') != null ? lineQty('km_over:') : lineQty('mf_over:'), short_km:lineQty('mf_short:') };
+  return VB_KM_KEYS.map(k=> {
+    const typed = sep ? null : vbKmTyped(entry, k[0]);
+    if(editable) return '<td style="text-align:right;"><input type="text" inputmode="decimal" autocomplete="off" class="vb-n vb-kmx ' + k[1] + '" data-model="' + pmEsc(model) + '" aria-label="' + k[2] + ' ' + pmEsc(model) + '" value="' + (typed != null ? vbNumStr(typed) : '') + '" placeholder="' + (sep ? '0' : vbNum(auto[k[0]])) + '"' + (sep ? ' disabled' : '') + ' style="width:110px;"></td>';
+    const v = sep ? 0 : (billed[k[0]] != null ? billed[k[0]] : (typed != null ? typed : auto[k[0]]));
+    return '<td style="text-align:right;"><b>' + vbNum(v) + '</b>' + (typed != null && Math.abs(typed - auto[k[0]]) > 0.005 ? '<br><span class="pm-sub">typed · automatic ' + vbNum(auto[k[0]]) + '</span>' : '') + '</td>';
+  }).join('');
+}
+function vbKmHint(isMgmt){
+  return !vbKmEntry ? '' : '<div class="hint" style="font-size:11px; color:var(--faint); margin-top:4px;">Assured, Extra and Short KM are worked out from the KM run and shown in grey. Type in a box to bill your own figure; clear it to go back to automatic.' + (isMgmt ? '' : ' Short KM is recorded on the bill and does not change the amount.') + '</div><div id="vb-km-warn" style="display:none; font-size:12px; color:var(--red, #c0392b); margin-top:4px;"></div>';
+}
+// the figures of one row as they will be billed; refreshes the grey automatic figures
+function vbKmRowFigures(tr, km, assured, sep){
+  const auto = vbKmAuto(km, assured), out = Object.assign({ typed:false }, auto);
+  if(sep){ out.short_km = 0; }
+  VB_KM_KEYS.forEach(k=> {
+    const el = tr.querySelector('.' + k[1]);
+    if(!el) return;
+    el.placeholder = sep ? '0' : vbNum(auto[k[0]]);
+    if(!sep && el.value.trim() !== ''){ out[k[0]] = vbRound2(vbVal(el.value)); out.typed = true; }
+  });
+  return out;
+}
+function vbKmWarn(notes){
+  const el = document.getElementById('vb-km-warn');
+  if(el){ el.innerHTML = notes.join('<br>'); el.style.display = notes.length ? '' : 'none'; }
+}
+function vbKmNotes(model, km, assured, f){
+  const n = [];
+  if(!f.typed) return n;
+  if(km > 0 && Math.abs(f.assured_km + f.extra_km - km) > 0.005) n.push(pmEsc(model) + ': Assured + Extra is ' + vbNum(f.assured_km + f.extra_km) + ' KM, but the KM run entered is ' + vbNum(km) + ' KM. Please check.');
+  return n;
+}
+
+// for the Reviewer and Approver: what the bill set-up gives for the total KM run, against what the operator filled
+function vbKmCompareHtml(items){
+  const b = vbCur.bill;
+  if(!vbKmEntry || vbIsVendor() || (b.mgmt_fee_separate && !vbIsFee(b))) return '';
+  const rows = []; let net = 0;
+  (b.km_input || []).forEach(k=> {
+    const line = (...p)=> items.find(l=> p.some(x=> l.line_key === x + ':' + k.model));
+    const up = line('km_up', 'mf_base'), over = line('km_over', 'mf_over'), short = line('mf_short');
+    if(!up || !over) return;
+    // the assured KM of the month is kept in the line's text, as the set-up stood when the bill was saved
+    const found = /\(([\d.]+) KM(?: assured)?\)\s*$/.exec(up.description || '');
+    if(!found) return;
+    const assured = Number(found[1]), km = Number(k.km) || 0, setup = vbKmAuto(km, assured);
+    const typedShort = vbKmTyped(k, 'short_km');
+    const cats = [
+      { name:'Assured KM', should:setup.assured_km, filled:Number(up.qty), rate:Number(up.rate) },
+      { name:'Extra KM', should:setup.extra_km, filled:Number(over.qty), rate:Number(over.rate) },
+      { name:'Short KM', should:setup.short_km, filled:short ? Number(short.qty) : typedShort, rate:short ? Number(short.rate) : null }
+    ];
+    const diffCell = (d, money)=> d === null ? '<td class="r">—</td>' : '<td class="r"' + (Math.abs(d) > 0.005 ? ' style="color:var(--red, #c0392b); font-weight:600;"' : '') + '>' + (d > 0.005 ? '+' : '') + (money ? vbRsS(d) : vbNum(d)) + '</td>';
+    cats.forEach(x=> {
+      const d = x.filled === null ? null : vbRound2(x.filled - x.should), amt = d === null || x.rate === null ? null : vbRound2(d * x.rate);
+      net += amt || 0;
+      rows.push('<tr class="vb-cmp" data-model="' + pmEsc(k.model) + '" data-cat="' + x.name + '"><td><b>' + pmEsc(k.model) + '</b></td><td>' + x.name + (x.rate === null ? ' <span class="pm-sub">record only</span>' : '') + '</td><td class="r">' + vbNum(x.should) + '</td><td class="r">' + (x.filled === null ? '<span class="pm-sub">not filled</span>' : vbNum(x.filled)) + '</td>' + diffCell(d, false) + '<td class="r">' + (x.rate === null ? '—' : vbRateS(x.rate)) + '</td>' + diffCell(amt, true) + '</tr>');
+    });
+    const billed = vbRound2(Number(up.qty) + Number(over.qty));
+    rows.push('<tr class="vb-sub vb-cmp-total" data-model="' + pmEsc(k.model) + '"><td><b>' + pmEsc(k.model) + '</b></td><td><b>Assured + Extra</b> <span class="pm-sub">against the total KM run</span></td><td class="r"><b>' + vbNum(km) + '</b></td><td class="r"><b>' + vbNum(billed) + '</b></td>' + diffCell(vbRound2(billed - km), false) + '<td></td><td></td></tr>');
+  });
+  if(!rows.length) return '';
+  net = vbRound2(net);
+  return '<div class="pm-section-title">KM check: bill set-up against the operator\'s figures</div>'
+    + '<div class="pm-meta" style="margin-bottom:6px;">“As per bill set-up” is how the contract terms split the total KM run entered by the operator. Amounts exclude GST; + means billed above the set-up.</div>'
+    + '<div class="table-wrap"><table class="vb-calc vb-kmcmp"><thead><tr><th>Bus model</th><th>Category</th><th class="r">As per bill set-up (KM)</th><th class="r">Filled by operator (KM)</th><th class="r">Difference (KM)</th><th class="r">Rate (₹ / KM)</th><th class="r">Amount difference</th></tr></thead><tbody>' + rows.join('')
+    + '<tr class="vb-sub"><td colspan="6"><b>Net amount difference</b></td><td class="r"><b id="vb-cmp-net"' + (Math.abs(net) > 0.005 ? ' style="color:var(--red, #c0392b);"' : '') + '>' + (net > 0.005 ? '+' : '') + vbRsS(net) + '</b></td></tr></tbody></table></div>';
+}
+
 function vbVal(v){ const n = Number(String(v === null || v === undefined ? '' : v).replace(/,/g, '')); return isFinite(n) ? n : 0; }
 function vbNumInputHtml(cls, attrs, v, w){
   return '<input type="text" inputmode="decimal" autocomplete="off" class="vb-n ' + cls + '" ' + attrs + ' value="' + vbNumStr(v) + '" style="width:' + (w || 96) + 'px;">';
@@ -4115,6 +4198,8 @@ async function vbLoad(){
   if(b.error) throw b.error;
   const ac = await db.from('vb_access').select('*');
   vbAccessReady = !ac.error; vbAccess = ac.error ? [] : (ac.data || []);
+  const ke = await db.rpc('vb_km_entry_ready');          // before supabase-vendor-bills-km-entry.sql: only the total KM, as before
+  vbKmEntry = !ke.error && ke.data === true;
   const sp = await db.rpc('vb_split_contracts');          // before supabase-vendor-bills-amc-fee.sql: none
   vbSplitIds = new Set(sp.error ? [] : (sp.data || []).map(r=> Number(r && typeof r === 'object' ? r.vb_split_contracts : r)));
   vbContracts = c.data || []; vbBills = b.data || []; vbAvailable = true;
@@ -5719,7 +5804,7 @@ function vbLinesTableHtml(editable, canCertify){
   // ----- per-KM: only the KM run per bus model; the split is automatic -----
   if(c.billing_mode === 'per_km'){
     const rule = c.km_rule || {}, avail = Number(rule.availability_pct != null ? rule.availability_pct : 100);
-    const entered = {}; (b.km_input || []).forEach(k=> { entered[k.model] = k.km; });
+    const entered = {}, typedKm = {}; (b.km_input || []).forEach(k=> { entered[k.model] = k.km; typedKm[k.model] = k; });
     const models = rule.models || [];
     const inputRows = models.map(m=> {
       const perBus = vbAssuredPerBus(m, rule, b.period_month);
@@ -5727,7 +5812,7 @@ function vbLinesTableHtml(editable, canCertify){
       const km = entered[m.model] != null ? entered[m.model] : 0;
       return '<tr class="vb-kmrow" data-model="' + pmEsc(m.model) + '" data-assured="' + assured + '"><td><b>' + pmEsc(m.model) + '</b></td><td style="text-align:right;">' + vbNum(m.buses) + '</td>'
         + '<td style="text-align:right;">' + vbNum(perBus) + '</td><td style="text-align:right;">' + vbNum(avail) + '%</td><td style="text-align:right;"><b>' + vbNum(assured) + '</b></td>'
-        + '<td style="text-align:right;">' + (editable ? inp('vb-km', 'data-model="' + pmEsc(m.model) + '"', km, 130) : '<b>' + vbNum(km) + '</b>') + '</td></tr>';
+        + '<td style="text-align:right;">' + (editable ? inp('vb-km', 'data-model="' + pmEsc(m.model) + '"', km, 130) : '<b>' + vbNum(km) + '</b>') + '</td>' + vbKmCells(m.model, typedKm[m.model], Number(km) || 0, assured, editable, false, items) + '</tr>';
     }).join('');
     const rate = Math.round(Number(rule.rate_per_km) * 100) / 100, pct = Number(rule.excess_pct), over = Math.round(rate * pct + 1e-9) / 100;   // both rates to 2 decimals
     const calcRows = models.map(m=> {
@@ -5739,8 +5824,9 @@ function vbLinesTableHtml(editable, canCertify){
     const sumOv = items.filter(l=> /^km_over:/.test(l.line_key || '')).reduce((n, l)=> n + Number(l.amount), 0);
     return '<div class="pm-meta" style="margin-bottom:6px;">Awarded rate <b>' + vbRate(rate) + ' / KM</b> · KM beyond the assured KM are charged at <b>' + vbNum(pct) + '%</b> of that rate (<b>' + vbRate(over) + ' / KM</b>) · GST ' + vbNum(rule.gst_rate) + '%</div>'
       + '<div class="table-wrap"><table class="vb-table" data-rate="' + rate + '" data-pct="' + pct + '" data-gst="' + Number(rule.gst_rate) + '"><thead><tr><th>Bus model</th><th class="r">Buses</th><th class="r">Assured KM / bus / month</th><th class="r">Fleet availability</th>'
-      + '<th class="r">Assured KM for the month</th><th class="r">KM run in the month</th></tr></thead><tbody>' + inputRows + '</tbody></table></div>'
-      + (editable ? '<div class="hint" style="font-size:11px; color:var(--faint); margin-top:4px;">Enter only the KM run for each bus model. The split, rates and amounts below are worked out for you.</div>' : '')
+      + '<th class="r">Assured KM for the month</th><th class="r">KM run in the month</th>' + vbKmHead(false) + '</tr></thead><tbody>' + inputRows + '</tbody></table></div>'
+      + vbKmCompareHtml(items)
+      + (!editable ? '' : vbKmEntry ? vbKmHint(false) : '<div class="hint" style="font-size:11px; color:var(--faint); margin-top:4px;">Enter only the KM run for each bus model. The split, rates and amounts below are worked out for you.</div>')
       + (!editable ? '' : '<div class="pm-section-title">Bill calculation</div>'
       + '<div class="table-wrap"><table class="vb-calc"><thead><tr><th>Particulars</th><th class="r">KM</th><th class="r">Rate (₹ / KM)</th><th class="r">Amount (excl. GST)</th></tr></thead><tbody>' + calcRows
       + '<tr class="vb-sub"><td><b>Amount for KM up to assured</b></td><td></td><td></td><td class="r"><b id="vb-sub-up">' + vbRs(sumUp) + '</b></td></tr>'
@@ -6078,7 +6164,7 @@ function vbMgmtKmHtml(editable, canCertify, items, deds){
   const { bill:b, contract:c } = vbCur;
   const rule = c.km_rule || {}, avail = Number(rule.availability_pct != null ? rule.availability_pct : 100);
   const sep = !!b.mgmt_fee_separate;
-  const entered = {}; (b.km_input || []).forEach(k=> { entered[k.model] = k.km; });
+  const entered = {}, typedKm = {}; (b.km_input || []).forEach(k=> { entered[k.model] = k.km; typedKm[k.model] = k; });
   const models = rule.models || [];
   const rate = Math.round(Number(rule.rate_per_km) * 100) / 100;
   const pct = Number(rule.excess_pct != null ? rule.excess_pct : 100), spct = Number(rule.short_pct != null ? rule.short_pct : 100);
@@ -6089,7 +6175,7 @@ function vbMgmtKmHtml(editable, canCertify, items, deds){
     const km = entered[m.model] != null ? entered[m.model] : 0;
     return '<tr class="vb-kmrow" data-model="' + pmEsc(m.model) + '" data-assured="' + assured + '"><td><b>' + pmEsc(m.model) + '</b></td><td style="text-align:right;">' + vbNum(m.buses) + '</td>'
       + '<td style="text-align:right;">' + vbNum(perBus) + '</td><td style="text-align:right;">' + vbNum(avail) + '%</td><td style="text-align:right;"><b>' + vbNum(assured) + '</b></td>'
-      + '<td style="text-align:right;">' + (editable ? vbNumInputHtml('vb-km', 'data-model="' + pmEsc(m.model) + '"' + (sep ? ' disabled' : ''), sep ? 0 : km, 130) : '<b>' + vbNum(km) + '</b>') + '</td></tr>';
+      + '<td style="text-align:right;">' + (editable ? vbNumInputHtml('vb-km', 'data-model="' + pmEsc(m.model) + '"' + (sep ? ' disabled' : ''), sep ? 0 : km, 130) : '<b>' + vbNum(km) + '</b>') + '</td>' + vbKmCells(m.model, typedKm[m.model], sep ? 0 : (Number(km) || 0), assured, editable, sep, items) + '</tr>';
   }).join('');
   const mf = key=> items.find(l=> l.line_key === key);
   const calcRows = models.map(m=> {
@@ -6103,10 +6189,12 @@ function vbMgmtKmHtml(editable, canCertify, items, deds){
   const sBase = sum('mf_base'), sOver = sum('mf_over'), sShort = sum('mf_short');
   const lineItems = items.filter(l=> !/^mf_/.test(l.line_key || ''));
   return '<div class="pm-meta" style="margin-bottom:6px;">Management fee <b>' + vbRate(rate) + ' / KM</b> on the KM run up to the assured KM · KM above it earn <b>' + vbNum(pct) + '%</b> of it (' + vbRate(over) + ' / KM) · short KM are ' + (spct < 0 ? 'deducted at' : 'paid at') + ' <b>' + vbNum(Math.abs(spct)) + '%</b> (' + vbRateS(shortR) + ' / KM) · GST ' + vbNum(rule.gst_rate) + '%</div>'
-    + (editable && !vbIsFee(b) ? '<label style="display:flex; gap:8px; align-items:flex-start; margin:6px 0 10px; padding:8px 10px; border:1px solid var(--border); border-radius:8px; font-size:13px; cursor:pointer;"><input type="checkbox" id="vb-mgmt-sep"' + (sep ? ' checked' : '') + ' style="margin-top:3px;"><span><b>Management fee bill will be submitted separately</b><br><span class="pm-sub">Tick this to submit this bill with 0 KM. The management fee is then nil on this bill (KM boxes below are fixed at 0); the manpower and other monthly lines are billed as usual. You then raise the management fee bill from My Bills once the KM are final.</span></span></label>'
+    + (editable && !vbIsFee(b) ? '<label style="display:flex; gap:8px; align-items:flex-start; margin:6px 0 10px; padding:8px 10px; border:1px solid var(--border); border-radius:8px; font-size:13px; cursor:pointer; text-transform:none; letter-spacing:0;"><input type="checkbox" id="vb-mgmt-sep"' + (sep ? ' checked' : '') + ' style="width:auto; margin-top:3px;"><span><b>Management fee bill will be submitted separately</b><br><span class="pm-sub">Tick this to submit this bill with 0 KM. The management fee is then nil on this bill (KM boxes below are fixed at 0); the manpower and other monthly lines are billed as usual. You then raise the management fee bill from My Bills once the KM are final.</span></span></label>'
        : (sep ? '<div class="banner warn" style="display:block; margin:6px 0 10px;"><b>Management fee bill will be submitted separately</b> by the vendor: the KM run is taken as 0 on this bill.</div>' : ''))
     + '<div class="table-wrap"><table class="vb-table" data-rate="' + rate + '" data-pct="' + pct + '" data-short="' + spct + '" data-gst="' + Number(rule.gst_rate) + '"><thead><tr><th>Bus model</th><th class="r">Buses</th><th class="r">Assured KM / bus / month</th><th class="r">Fleet availability</th>'
-    + '<th class="r">Assured KM for the month</th><th class="r">KM run in the month</th></tr></thead><tbody>' + inputRows + '</tbody></table></div>'
+    + '<th class="r">Assured KM for the month</th><th class="r">KM run in the month</th>' + vbKmHead(true) + '</tr></thead><tbody>' + inputRows + '</tbody></table></div>'
+    + (editable ? vbKmHint(true) : '')
+    + vbKmCompareHtml(items)
     + (editable ? '<div class="hint" style="font-size:11px; color:var(--faint); margin-top:4px;">' + (vbIsFee(b) ? 'Enter the final KM run for each bus model. ' : 'Enter the KM run for each bus model. ') + 'The management fee, any additional fee or reduction are worked out below.</div>' : '')
     + (!editable ? '' : '<div class="pm-section-title">Management fee calculation</div>'
     + '<div class="table-wrap"><table class="vb-calc"><thead><tr><th>Particulars</th><th class="r">KM</th><th class="r">Rate (₹ / KM)</th><th class="r">Amount (excl. GST)</th></tr></thead><tbody>' + calcRows
@@ -6135,23 +6223,26 @@ function vbLiveTotals(){
     const rate = Number(tbl.dataset.rate), pct = Number(tbl.dataset.pct), g = Number(tbl.dataset.gst);
     const over = Math.round(rate * pct + 1e-9) / 100;
     const shortR = isMgmt ? vbPctOf(rate, Number(tbl.dataset.short)) : 0;
-    let sumA = 0, sumB = 0, sumC = 0;
+    let sumA = 0, sumB = 0, sumC = 0; const notes = [];
     tbl.querySelectorAll('.vb-kmrow').forEach(tr=> {
       const km = vbVal(tr.querySelector('.vb-km').value), assured = Number(tr.dataset.assured) || 0, model = tr.dataset.model;
       const find = cls=> [...body.querySelectorAll(cls)].find(r=> r.dataset.model === model);
       const fill = (row, q, a)=> { if(row){ row.querySelector('.vb-c-km').textContent = vbNum(q); row.querySelector('.vb-c-amt').textContent = vbRsS(a); } };
       if(isMgmt){
-        const baseKm = Math.min(km, assured), aB = Math.round(baseKm * rate * 100) / 100, ov = Math.max(km - assured, 0), sh = ((document.getElementById('vb-mgmt-sep') || {}).checked) ? 0 : Math.max(assured - km, 0);
+        const sep = !!(document.getElementById('vb-mgmt-sep') || {}).checked, f = vbKmRowFigures(tr, km, assured, sep); notes.push(...vbKmNotes(model, km, assured, f));
+        const baseKm = f.assured_km, aB = Math.round(baseKm * rate * 100) / 100, ov = f.extra_km, sh = sep ? 0 : f.short_km;
         const aO = Math.round(ov * over * 100) / 100, aS = vbRound2(sh * shortR);
         fill(find('.vb-calc-base'), baseKm, aB); fill(find('.vb-calc-over'), ov, aO); fill(find('.vb-calc-short'), sh, aS);
         sumA += aB; sumB += aO; sumC += aS;
       } else {
-        const up = Math.min(km, assured), ov = Math.max(km - assured, 0);
+        const f = vbKmRowFigures(tr, km, assured, false); notes.push(...vbKmNotes(model, km, assured, f));
+        const up = f.assured_km, ov = f.extra_km;
         const aUp = Math.round(up * rate * 100) / 100, aOv = Math.round(ov * over * 100) / 100;
         fill(find('.vb-calc-up'), up, aUp); fill(find('.vb-calc-over'), ov, aOv);
         sumA += aUp; sumB += aOv;
       }
     });
+    vbKmWarn(notes);
     tax += sumA + sumB + sumC; gst += Math.round((sumA + sumB + sumC) * g) / 100;
     if(isMgmt){ setT('vb-sub-base', sumA); setT('vb-sub-over', sumB); setT('vb-sub-short', sumC); setT('vb-sub-all', sumA + sumB + sumC); }
     else { setT('vb-sub-up', sumA); setT('vb-sub-over', sumB); setT('vb-sub-all', sumA + sumB); }
@@ -6186,7 +6277,13 @@ function vbCollectLines(){
     return o;
   });
 }
-function vbCollectKm(){ return [...document.querySelectorAll('.vb-km')].map(i=> ({ model:i.dataset.model, km:vbVal(i.value) })); }
+function vbCollectKm(){
+  return [...document.querySelectorAll('.vb-km')].map(i=> {
+    const o = { model:i.dataset.model, km:vbVal(i.value) }, tr = i.closest('tr');
+    VB_KM_KEYS.forEach(k=> { const el = tr.querySelector('.' + k[1]); if(el && !el.disabled && el.value.trim() !== '') o[k[0]] = vbVal(el.value); });
+    return o;
+  });
+}
 function vbCollectCert(){
   const lines = [...document.querySelectorAll('#vb-lines-body .vb-lrow')].filter(tr=> tr.dataset.id && tr.querySelector('.vb-cq')).map(tr=> {
     const q0 = Number(tr.dataset.qty), r0 = Number(tr.dataset.rate), cqEl = tr.querySelector('.vb-cq'), crEl = tr.querySelector('.vb-cr');
@@ -6488,7 +6585,7 @@ function attachBillsEvents(){
   });
   overlay.addEventListener('input', (e)=> { if(e.target.classList.contains('vb-n')) vbFormatTyped(e.target); if(e.target.closest('.vb-table')) vbLiveTotals(); if(e.target.classList.contains('vb-cq') || e.target.classList.contains('vb-cr') || e.target.classList.contains('vb-cert') || e.target.classList.contains('vb-ded-amt') || e.target.id === 'vb-tds') vbCertLive(); });
   overlay.addEventListener('change', (e)=> {
-    if(e.target.id === 'vb-mgmt-sep'){ document.querySelectorAll('.vb-km').forEach(i=> { i.disabled = e.target.checked; if(e.target.checked) i.value = '0'; }); document.querySelectorAll('.vb-feeline .vb-qty, .vb-feeline .vb-xrate').forEach(i=> { i.disabled = e.target.checked; if(e.target.checked && i.classList.contains('vb-qty')) i.value = ''; }); vbLiveTotals(); return; }
+    if(e.target.id === 'vb-mgmt-sep'){ document.querySelectorAll('.vb-km').forEach(i=> { i.disabled = e.target.checked; if(e.target.checked) i.value = '0'; }); document.querySelectorAll('.vb-kmx').forEach(i=> { i.disabled = e.target.checked; if(e.target.checked) i.value = ''; }); document.querySelectorAll('.vb-feeline .vb-qty, .vb-feeline .vb-xrate').forEach(i=> { i.disabled = e.target.checked; if(e.target.checked && i.classList.contains('vb-qty')) i.value = ''; }); vbLiveTotals(); return; }
     if(e.target.classList.contains('vb-dcheck') || (e.target.classList.contains('vb-dnote') && e.target.closest('tr').querySelector('.vb-dcheck').checked)){ vbSaveDocCheck(e.target.closest('tr')); return; }
     if(e.target.classList.contains('vb-xitem')){          // default unit from the master item
       const u = e.target.closest('tr').querySelector('.vb-xunit'), opt = e.target.options[e.target.selectedIndex];
